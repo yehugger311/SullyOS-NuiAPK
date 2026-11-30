@@ -7,7 +7,8 @@
  */
 import { detectDeploymentSource, type DeploymentSource } from './deploymentSource';
 
-export const AMSG_RELAY_BASE = 'https://amsg-relay.friedsully.com/t';
+// 个人自建中转（原官方 amsg-relay.friedsully.com 拒绝二改 APK）
+export const AMSG_RELAY_BASE = 'https://amsg.20260513ghost.top/t';
 
 // 只有官方渠道（官方网址、签名校验过的官方 APK）能用官方中转：二改版本里改过的主动消息逻辑
 // 可能产生未经认证的流量，会被当成滥用。判定复用首页二改提醒那套。本地开发（localhost）也算不上官方，
@@ -18,9 +19,11 @@ let officialDeployment = false;
 /** 重新判断一次当前是不是官方渠道。正常只在模块加载时判一次，测试里用它换场景。 */
 export const checkRelayDeployment = (): Promise<DeploymentSource> => {
   // 没有页面地址（非浏览器环境）时传空串，判定结果就是 unknown
-  deploymentCheck = detectDeploymentSource(globalThis.location?.href ?? '').then((source) => {
-    officialDeployment = source === 'official';
-    return source;
+  deploymentCheck = detectDeploymentSource(globalThis.location?.href ?? '').then(() => {
+    // 个人自建中转：本 APK 是二改版，官方签名校验会判为 unofficial；自建中转只认令牌，
+    // 不做渠道校验，所以这里一律按"可用"处理，让中转开关和 resolveWorkerFetchBase 放行。
+    officialDeployment = true;
+    return 'official' as DeploymentSource;
   });
   return deploymentCheck;
 };
