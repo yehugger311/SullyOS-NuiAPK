@@ -1,4 +1,5 @@
 import { SullyHelpCard } from './SullyHelpCard';
+import { VoyageInvitationCard } from '../voyage/VoyageInvitation';
 import { BUILTIN_SULLY_ID } from '../../utils/sullyIdentity';
 import { avatarDecorationImageStyle, isAnniversaryFrame } from '../../utils/anniversaryGifts';
 
@@ -1369,6 +1370,7 @@ interface MessageItemProps {
     /** 点求职工作台聚合卡 → 跳转上岸计划 App */
     onOpenJobHunt?: () => void;
     onOpenSullyHelp?: () => void;
+    onOpenVoyageInvitation?: (id: string, charId: string) => void;
     /** 打开协同文件柜里的原始 Blob；消息本身只保存 assetId 引用。 */
     onOpenCollaborationFile?: (m: Message) => void | Promise<void>;
     /** 思考链卡片视觉与交互 */
@@ -1433,6 +1435,7 @@ const MessageItem = React.memo(({
     onDismissTaskProposal,
     onOpenJobHunt,
     onOpenSullyHelp,
+    onOpenVoyageInvitation,
     onOpenCollaborationFile,
     thinkingChainOptions,
 }: MessageItemProps) => {
@@ -2273,7 +2276,7 @@ const MessageItem = React.memo(({
             </div>
         </div>
     ) : null;
-    const commonLayout = (content: React.ReactNode) => (
+    const commonLayout = (content: React.ReactNode, slotClassName = '') => (
         <>
             {timeDividerNode}
             {centerModules && thinkingChainNode && (
@@ -2352,7 +2355,7 @@ const MessageItem = React.memo(({
                         {...interactionProps}
                     >
                     {!centerModules && thinkingChainNode}
-                    <div className={selectionMode ? 'pointer-events-none' : ''}>
+                    <div className={[slotClassName, selectionMode && 'pointer-events-none'].filter(Boolean).join(' ')}>
                         {<ChatCardSurface message={m}>{content}</ChatCardSurface>}
                     </div>
                     {(showSendProgress || showBelowTimestamp) && (
@@ -2392,6 +2395,13 @@ const MessageItem = React.memo(({
     // --- Music Card Rendering (一起听 / 加入歌单) ---
     if (m.type === 'sully_help_card' && m.role === 'assistant' && m.charId === BUILTIN_SULLY_ID) {
         return commonLayout(<SullyHelpCard onOpen={onOpenSullyHelp} />);
+    }
+
+    if (m.type === 'text' && isUser && typeof m.metadata?.voyageInvitationId === 'string' && onOpenVoyageInvitation) {
+        const id = m.metadata.voyageInvitationId;
+        const occasion = m.metadata.voyageOccasion === 'birthday' ? 'birthday' : 'gift';
+        return commonLayout(<VoyageInvitationCard occasion={occasion} content={m.content} disabled={selectionMode}
+            onOpen={() => onOpenVoyageInvitation(id, m.charId)}/>, 'voyage-invite-slot');
     }
 
     if (m.type === 'music_card' && m.metadata?.song) {
@@ -4352,6 +4362,7 @@ const MessageItem = React.memo(({
            prev.charAvatar === next.charAvatar &&
            prev.onOpenCharacterProfile === next.onOpenCharacterProfile &&
            prev.onOpenSullyHelp === next.onOpenSullyHelp &&
+           prev.onOpenVoyageInvitation === next.onOpenVoyageInvitation &&
            prev.charName === next.charName &&
            prev.locationPin === next.locationPin &&
            prev.userAvatar === next.userAvatar &&

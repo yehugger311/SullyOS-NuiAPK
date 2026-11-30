@@ -1,6 +1,7 @@
 // 云端备份下载的落盘：字节顺序写进临时文件（OPFS 不可用时留在内存），GitHub 与 WebDAV 共用。
 // 设计见 docs/backup-pipeline.md「传输：一个上传器，两种底层传输」里的「下载」。
 import { checkBackupSpace, createBackupTempFile, isBackupTempFileSupported } from './backupTempFile';
+import type { StepTraceWriter } from './taskTrace';
 
 /** 一份下载好的备份。blob 可能是磁盘上临时文件的 File，也可能是内存里的 Blob（降级时）。用完必须 dispose。 */
 export interface DownloadedBackup {
@@ -30,10 +31,12 @@ const sizeMismatch = (label: string, expected: number, actual: number) =>
  * 开一个下载汇交给 fill 顺序写入，写完核对总字节数（给了 expectedSize 才核对）。
  * 写磁盘还是写内存在开始前定好：OPFS 不可用、或文件不大且估算放不下时写内存；
  * fill 或核对失败时删掉临时文件、丢掉已收的字节，再把错误抛出去。
+ * trace 是调用方开的下载留痕，这里只往上补一句写到了磁盘还是内存。
  */
 export async function receiveBackupDownload(
     fill: (sink: BackupDownloadSink) => Promise<void>,
     expectedSize?: number,
+    trace?: StepTraceWriter,
 ): Promise<DownloadedBackup> {
     let received = 0;
     const checkTotal = () => {
@@ -49,6 +52,7 @@ export async function receiveBackupDownload(
         && (expectedSize === undefined
             || expectedSize > MEMORY_FALLBACK_LIMIT
             || (await checkBackupSpace(expectedSize))?.enough !== false);
+    trace?.note({ 写到: useDisk ? '磁盘上的临时文件' : '内存' });
     if (!useDisk) {
         const parts: Uint8Array<ArrayBuffer>[] = [];
         await fill({
@@ -86,19 +90,31 @@ export async function receiveBackupDownload(
 const toHex = (buffer: ArrayBuffer) =>
     Array.from(new Uint8Array(buffer), byte => byte.toString(16).padStart(2, '0')).join('');
 
-/** 核对一片的大小和摘要，对不上就抛出写明期望值和实际值的错误。digest 缺失或不是 sha256:… 时只核对大小。 */
+/** 核对一片的大小和摘要。原生缓存文件按流校验，大附件也只需一块读缓冲。 */
 export async function verifyBackupPart(
-    bytes: Uint8Array<ArrayBuffer>,
+    bytes: Uint8Array<ArrayBuffer> | ReadableStream<Uint8Array<ArrayBuffer>>,
     expected: { label: string; size?: number; digest?: string | null },
 ): Promise<void> {
-    if (expected.size !== undefined && bytes.byteLength !== expected.size) {
-        throw sizeMismatch(expected.label, expected.size, bytes.byteLength);
-    }
     const want = /^sha256:([0-9a-f]{64})$/i.exec(expected.digest || '')?.[1].toLowerCase();
-    // 非安全上下文（局域网 http 调试）没有 crypto.subtle，只能核对大小。
-    if (!want || !globalThis.crypto?.subtle) return;
-    const actual = toHex(await crypto.subtle.digest('SHA-256', bytes));
-    if (actual !== want) {
+    let actual: string | undefined;
+    let size = 0;
+    if ('getReader' in bytes) {
+        const hash = want ? (await import('js-sha256')).sha256.create() : undefined;
+        await bytes.pipeTo(new WritableStream({
+            write(chunk) {
+                size += chunk.byteLength;
+                hash?.update(chunk);
+            },
+        }));
+        actual = hash?.hex();
+    } else {
+        size = bytes.byteLength;
+        if (want && globalThis.crypto?.subtle && (expected.size === undefined || size === expected.size)) {
+            actual = toHex(await crypto.subtle.digest('SHA-256', bytes));
+        }
+    }
+    if (expected.size !== undefined && size !== expected.size) throw sizeMismatch(expected.label, expected.size, size);
+    if (actual !== undefined && actual !== want) {
         throw new Error(`${expected.label}校验和不符（应为 sha256:${want}，实际 sha256:${actual}）。`);
     }
 }

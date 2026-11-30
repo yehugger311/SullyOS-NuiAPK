@@ -1,4 +1,5 @@
 import { spaceDatabaseName, SESSION_SPACE_ID, DEFAULT_SPACE_ID, createSpaceStorage, rawSpaceStorage, listUserSpaces, assertUserSpaceAvailable } from './userSpaces';
+import { VOYAGE_CONTEXT_PREFIX, VOYAGE_INVITE_PREFIX } from './voyage/letter';
 import { clearEmojiOriginals } from './emojiOriginals';
 import { patchEmojiOriginal, patchSentSticker } from './emojiBackup';
 import { withSharedAssetLock, canCoordinateAssetDeletion } from './sharedAssetLock';
@@ -174,7 +175,7 @@ const withoutRuntimeRecall = <T extends CharacterProfile | undefined>(character:
 };
 
 /** 和新消息同事务失效镜像，防止后台把刚清掉的旧水位重新恢复。 */
-function clearStaleMemoryMirror(transaction: IDBTransaction, charId: string, newId: number): void {
+export function clearStaleMemoryMirror(transaction: IDBTransaction, charId: string, newId: number): void {
     const assets = transaction.objectStore(STORE_ASSETS);
     const key = `mp_hwm_v1_${charId}`;
     const request = assets.get(key);
@@ -712,8 +713,20 @@ export const DB = {
 
   deleteCharacter: async (id: string): Promise<void> => {
     const db = await openDB();
-    const transaction = db.transaction(STORE_CHARACTERS, 'readwrite');
-    transaction.objectStore(STORE_CHARACTERS).delete(id);
+    return new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction([STORE_CHARACTERS, STORE_ASSETS], 'readwrite');
+      transaction.objectStore(STORE_CHARACTERS).delete(id);
+      transaction.objectStore(STORE_ASSETS).delete(VOYAGE_CONTEXT_PREFIX + id);
+      const letters = transaction.objectStore(STORE_ASSETS).openCursor(IDBKeyRange.bound(VOYAGE_INVITE_PREFIX, VOYAGE_INVITE_PREFIX + '\uffff'));
+      letters.onsuccess = () => {
+        const cursor = letters.result;
+        if (!cursor) return;
+        try { if (JSON.parse(cursor.value.data)?.charId === id) cursor.delete(); } catch { /* Preserve unreadable imported records. */ }
+        cursor.continue();
+      };
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = transaction.onerror = () => reject(transaction.error);
+    });
   },
 
   // ---- 角色分组（神经链接"文件夹"，与群聊 groups 无关）----
@@ -1948,6 +1961,22 @@ export const DB = {
       });
   },
 
+  getGalleryImageCounts: async (charIds: string[]): Promise<Record<string, number>> => {
+      if (!charIds.length) return {};
+      const db = await openDB();
+      return new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_GALLERY, 'readonly');
+          const index = tx.objectStore(STORE_GALLERY).index('charId');
+          const counts: Record<string, number> = Object.create(null);
+          for (const charId of charIds) {
+              const request = index.count(IDBKeyRange.only(charId));
+              request.onsuccess = () => { counts[charId] = request.result; };
+          }
+          tx.oncomplete = () => resolve(counts);
+          tx.onabort = () => reject(tx.error || new Error('Gallery count transaction aborted'));
+      });
+  },
+
   getGalleryImages: async (charId?: string): Promise<GalleryImage[]> => {
       const db = await openDB();
       return new Promise((resolve, reject) => {
@@ -2031,10 +2060,11 @@ export const DB = {
                   data.review = review;
                   data.reviewTimestamp = Date.now();
                   store.put(data);
-                  resolve();
               } else reject(new Error('Image not found'));
           };
           req.onerror = () => reject(req.error);
+          transaction.oncomplete = () => resolve();
+          transaction.onabort = () => reject(transaction.error || new Error('Gallery review transaction aborted'));
       });
   },
 
