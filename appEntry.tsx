@@ -16,6 +16,7 @@ import { installIOSStatusBarEdge } from './utils/iosStatusBarEdge';
 import { installReducedBlurPolicy } from './utils/blurPolicy';
 import { initAnalytics } from './utils/analytics';
 import { installLocalGenInterruptionWatch } from './utils/localGenInterruption';
+import { enableXinchaoFirePackSync } from './utils/xinchaoFirePackSync';
 import { Capacitor } from '@capacitor/core';
 import { IS_IOS_PACKAGE } from './utils/iosPackage';
 import { RELEASE_CHANNEL, watchCanaryBootHealth } from './utils/releaseChannel';
@@ -29,6 +30,8 @@ const legalDocFromUrl = legalDocFromSearch(window.location.search);
 const legalConsentNeeded = !legalDocFromUrl && needsLegalConsent();
 
 const startApp = () => {
+  // Personal fork: keep cloud fire_pack fresh for Xinchao-triggered amsg2 messages.
+  enableXinchaoFirePackSync();
   // Prepare storage and the SW in parallel. Only background writers wait for both;
   // DatabaseGuard shares this read check and never waits for the SW/offline downloads.
   startDatabaseOpenDiagnostics();
