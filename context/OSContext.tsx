@@ -4926,6 +4926,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           // 思考过程展示开关决定定时任务带不带思考参数（冻在远端任务行上），变了也要刷一遍。
           // 情绪开关决定定时任务带不带 emotion 引用，变了同样要刷。
           if (JSON.stringify(before?.dialogueApi) !== JSON.stringify(target.dialogueApi)
+            || JSON.stringify(before?.proactiveConfig?.useSecondaryApi) !== JSON.stringify(target.proactiveConfig?.useSecondaryApi)
+            || JSON.stringify(before?.proactiveConfig?.secondaryApi) !== JSON.stringify(target.proactiveConfig?.secondaryApi)
             || !!before?.showThinkingChain !== !!target.showThinkingChain
             || !!before?.emotionConfig?.enabled !== !!target.emotionConfig?.enabled) {
             // Fresh snapshot also distinguishes consecutive role-only changes during an upload.

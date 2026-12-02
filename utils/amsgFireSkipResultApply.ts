@@ -9,7 +9,7 @@
 
 import { ActiveMsgStore } from './activeMsgStore';
 import { recordCompletedCloudApiCall } from './apiCallLog';
-import { resolveDialogueApi } from './characterApi';
+import { resolveAmsgFireApi } from './amsgFireApi';
 import { DB } from './db';
 import { parseFireSkipResult, shouldReportFireSkip, type AmsgProactiveKind } from './amsgFireSkipResult';
 import type { AmsgResultContext } from './amsgResults';
@@ -54,7 +54,7 @@ export const applyFireSkipResult = async (
   // 这一轮实打实消耗了对话模型的 token，照实记进「API 调用记录」（即使该 reason 不留角色回执也照记）。
   if (result.usage) {
     const apiCfg = loadApiConfigSnapshot();
-    const effectiveApi = char ? resolveDialogueApi(apiCfg, char) : apiCfg;
+    const effectiveApi = char ? resolveAmsgFireApi(apiCfg, char) : apiCfg;
     recordCompletedCloudApiCall({
       id: `cloud-proactive-skip-${result.taskUuid}:${result.occurrenceMs}`,
       route: 'cloud-proactive',
