@@ -2,9 +2,10 @@ import { replacePromptPlaceholders } from '../components/chat/ChatConstants';
 import { getThinkingChainSettings } from './thinkingChainPrompt';
 import { BILINGUAL_TAIL_REMINDER, buildChatOutputStylePrompt, readChatTranslationConfig } from './chatOutputStylePrompt';
 import { buildReproductionTask, DIAGNOSTIC_NAMESPACE, diagnosticRunId, type DiagnosticEvent } from './amsgReproduction';
-import { resolveDialogueApi } from './characterApi';
 import { resolveAuxiliaryApi } from './apiSlots';
 import { canSendModelToWorker } from './amsgModelTarget';
+// Personal fork：主动消息副 API 取值（副API>对话API>全局），与凭据/记账共用同一口径。
+import { resolveAmsgFireApi } from './amsgFireApi';
 import { isMonthlyRecallEnabled } from './monthlyRecall';
 import { isAnthropicEndpoint } from './llmEndpoint';
 import { registerScheduledToolEnv, resolveScheduledLlmParams } from './dialogueLlmParams';
@@ -679,14 +680,23 @@ const initializeClient = (config: ActiveMsg2GlobalConfig) => {
   return promise;
 };
 
-// 主动消息 2.0 的排程口径跟随上游 v3.13：角色默认对话 API（dialogueApi）> 全局。
-// 旧「单独 API」字段（useSecondaryApi/secondaryApi）不再参与取值，与凭据行
-// （amsgLlmCredentials.buildCharChatCredRow）保持同一口径。
+// 上游 v3.13+：Worker 模型可达性校验（后台访问不到的本机地址要挡住）。
 function requireWorkerModel(modelUrl: string, config: ActiveMsg2GlobalConfig) {
   if (!canSendModelToWorker(modelUrl, config.workerUrl)) {
     throw new Error('后台无法访问这个模型地址，请在本机使用或更换接口。');
   }
 }
+
+// 主动消息 2.0 的排程口径：Fork 恢复了「主动消息用副 API」（proactiveConfig.secondaryApi），
+// 开了且配齐时优先用它，否则回落上游的角色对话 API（dialogueApi）> 全局。
+// 与凭据行（amsgLlmCredentials.buildCharChatCredRow）、调用记账共用 resolveAmsgFireApi 同一口径。
+const resolveApiConfig = (char: CharacterProfile, _config: ActiveMsg2CharacterConfig, apiConfig: APIConfig) => {
+  const source = resolveAmsgFireApi(apiConfig, char);
+  if (!source.baseUrl || !source.apiKey || !source.model) {
+    throw new Error('主动消息 2.0 缺少可用的 API URL / Key / Model。');
+  }
+  return source;
+};
 
 function scheduledApi(source: APIConfig, global: ActiveMsg2GlobalConfig) {
   if (source.baseUrl) requireWorkerModel(source.baseUrl, global);
@@ -3648,7 +3658,7 @@ export const ActiveMsgClient = {
     const assertWriteCurrent = captureCloudWriteCheck([params.char.id]);
     const { char, config, task, replaceTaskUuid, userProfile, groups, realtimeConfig, apiConfig } = params;
     const globalConfig = await ensureWorkerReady();
-    const scheduled = task.mode === 'fixed' ? undefined : scheduledApi(resolveDialogueApi(apiConfig, char), globalConfig);
+    const scheduled = task.mode === 'fixed' ? undefined : scheduledApi(resolveAmsgFireApi(apiConfig, char), globalConfig);
     const client = await initializeClient(globalConfig);
     assertWriteCurrent();
     // 任务体不带订阅，worker 到点读用户级那一份——所以建任务前先把它登记上去。
@@ -5053,7 +5063,7 @@ export const ActiveMsgClient = {
     if (aiTaskUuids.length === 0) return { status: 'no-tasks', updated: 0, failed: 0 };
 
     const global = await ensureWorkerReady();
-    const model = resolveDialogueApi(params.apiConfig, params.char);
+    const model = resolveAmsgFireApi(params.apiConfig, params.char);
     const skipped = { status: 'local-model' as const, updated: 0, failed: 0, skipped: aiTaskUuids.length };
     if (model.baseUrl && !canSendModelToWorker(model.baseUrl, global.workerUrl)) return skipped;
     const active = scheduledApi(model, global);
