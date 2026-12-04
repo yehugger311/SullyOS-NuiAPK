@@ -7,9 +7,7 @@
  * client_state；切后台（visibilitychange→hidden）也冲刷一次——iOS 只给几秒存活窗口，
  * 必须一次请求写完。
  *
- * 上游默认只对「已排程 AI 模式 amsg2 任务」的角色生效，其余 markDirty 直接忽略。
- * 个人 fork 打开心潮补丁后，amsg2 已启用的角色即使没有本地 AI 任务也会同步，
- * 这样心潮在服务器侧直接排程时，worker 到点仍能读到最新 fire_pack。
+ * 只对「已排程 AI 模式 amsg2 任务」的角色生效，其余 markDirty 直接忽略。
  *
  * 脏标记有一份极轻量的 localStorage 底账（只存 charId 数组，不存快照本体）：打脏时写入、
  * 上传成功后移除。请求还没落地（在飞、或躺在退避重排里）就被杀进程的话，下次启动 OSContext 调 resumePendingAmsgStateSync
@@ -36,7 +34,6 @@ import { ActiveMsgStore } from './activeMsgStore';
 import { isAmsg2GloballyEnabled, isAmsg2WorkerActive, isAmsgGlobalDisabledError } from './amsgGlobalGate';
 import { stampStateUpdatedAt } from './amsgStateClock';
 import { hasActiveAiTask } from './amsg2Tasks';
-import { isXinchaoFirePackSyncEnabled } from './xinchaoFirePackSync';
 import { AmsgChatPresence, CHAT_PRESENCE_HEARTBEAT_MS } from './amsgChatPresence';
 import {
   buildCharChatCredRow,
@@ -188,14 +185,13 @@ export type AmsgDirtyReason =
   /** 用户删掉了内容，云端那份必须作废：刷不上去就把它清掉。 */
   | 'invalidate';
 
-/** 一轮聊完（或角色资料变更后）打脏标记；上游默认忽略没有 AI 任务的角色。 */
+/** 一轮聊完（或角色资料变更后）打脏标记；非 amsg2 AI 任务角色直接忽略。 */
 export const markAmsgStateDirty = (
   snapshot: AmsgSyncSnapshot,
   reason: AmsgDirtyReason = 'refresh',
 ) => {
   const config = snapshot.char.activeMsg2Config;
-  // 心潮在服务器侧直接排程，不经过这里的上传门；个人补丁让每轮聊天都保持云端快照新鲜。
-  if (!config?.enabled || (!hasActiveAiTask(config) && !isXinchaoFirePackSyncEnabled())) {
+  if (!config?.enabled || !hasActiveAiTask(config)) {
     if (reason === 'invalidate') void invalidateCharCloudState(snapshot.char.id);
     return;
   }
