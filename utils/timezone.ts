@@ -4,6 +4,7 @@
 // 夜间判断」都按这个时区折算，让 ta 真的活在自己的本地时间里。两者可任意组合。
 
 import { CharacterProfile } from '../types';
+import { activeVoyageAt } from './voyage/lifeClock';
 
 /** 常用时区清单（友好中文标签）。用 IANA id，自动处理夏令时。 */
 export const COMMON_TIMEZONES: { id: string; label: string }[] = [
@@ -25,10 +26,15 @@ export const COMMON_TIMEZONES: { id: string; label: string }[] = [
 ];
 
 /** 取角色当前生效的时区 id；未开启自定义时区时返回 undefined（= 跟随本机）。 */
-export const resolveCharTimeZone = (
+export const residentTimeZone = (
     char?: Pick<CharacterProfile, 'customTimezoneEnabled' | 'customTimezone'> | null,
 ): string | undefined =>
     char?.customTimezoneEnabled && char.customTimezone ? char.customTimezone : undefined;
+
+export const resolveCharTimeZone = (
+    char?: (Pick<CharacterProfile, 'customTimezoneEnabled' | 'customTimezone'> & { id?: string }) | null,
+    at = new Date(),
+): string | undefined => activeVoyageAt(char?.id, at)?.approvedPlan?.travelDates?.timeZone ?? residentTimeZone(char);
 
 /** 时区 id → 友好标签；不在清单里就原样返回 id。 */
 export const tzLabel = (tz: string): string =>
@@ -125,3 +131,13 @@ export const interactionGapNote = (lastTs?: number, nowTs: number = Date.now()):
     const feel = days >= 1 ? '已经有一阵子没联系了' : '不久前刚联系过';
     return `⌛ 距离你和对方上次联系，已经过去 ${span}（${feel}）——请把这种体感自然带入当下的状态与心情。\n`;
 };
+
+// 同一份社交材料的阅读时间与发表时间都按阅读者时区显示。
+export function socialReadingClock(timeZone?: string) {
+    const options: Intl.DateTimeFormatOptions = { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
+    let formatter: Intl.DateTimeFormat;
+    try { formatter = new Intl.DateTimeFormat('zh-CN', { ...options, timeZone }); }
+    catch { formatter = new Intl.DateTimeFormat('zh-CN', options); }
+    return (timestamp?: number) => timestamp && Number.isFinite(new Date(timestamp).getTime())
+        ? formatter.format(timestamp) : '时间未知';
+}

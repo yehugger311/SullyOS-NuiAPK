@@ -229,6 +229,8 @@ describe('iOS 全屏 PWA 键盘态', () => {
         expect(inKeyboardMode()).toBe(false);
         expect(appHeight()).toBe(`${SCREEN_H + SAFE_BOTTOM}px`);
         expect(visibleAppHeight()).toBe(`${SCREEN_H}px`);
+        // 弹窗按这个变量限高，脏值写进去会把弹窗压成一行。
+        expect(document.documentElement.style.getPropertyValue('--visual-viewport-height')).toBe(`${SCREEN_H}px`);
     });
 
     it.each(['Android Chrome', 'iPhone Safari'])('浏览器平移不抵消键盘高度：%s', async userAgent => {
@@ -244,5 +246,20 @@ describe('iOS 全屏 PWA 键盘态', () => {
         emitViewportResize(SCREEN_H);
         expect(inKeyboardMode()).toBe(false);
         expect(appHeight()).toBe(`${SCREEN_H}px`);
+    });
+
+    it('restores the Android shell when pairing removes the input before the last viewport resize', async () => {
+        Object.defineProperty(navigator, 'userAgent', {value:'Android WebView',configurable:true});
+        await install();
+        const field = focusTextarea();
+        emitViewportResize(SCREEN_H - KEYBOARD_H);
+        expect(visibleAppHeight()).toBe(`${SCREEN_H - KEYBOARD_H}px`);
+        field.remove();
+        window.dispatchEvent(new Event('keyboardDidHide'));
+        expect(visibleAppHeight()).toBe(`${SCREEN_H}px`);
+        expect(inKeyboardMode()).toBe(false);
+        window.dispatchEvent(new Event('keyboardWillShow'));
+        emitViewportResize(SCREEN_H - KEYBOARD_H);
+        expect(visibleAppHeight()).toBe(`${SCREEN_H - KEYBOARD_H}px`);
     });
 });

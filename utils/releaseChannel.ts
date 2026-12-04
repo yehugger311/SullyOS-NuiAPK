@@ -11,6 +11,10 @@ export type ReleaseChannel = 'stable' | 'canary';
 export const RELEASE_CHANNEL: ReleaseChannel =
   typeof __RELEASE_CHANNEL__ !== 'undefined' && __RELEASE_CHANNEL__ === 'canary' ? 'canary' : 'stable';
 
+/** Set only when the Android packaging job supplies both complete frontends. */
+export const BUNDLED_ANDROID_CHANNELS =
+  typeof __BUNDLED_ANDROID_CHANNELS__ !== 'undefined' && __BUNDLED_ANDROID_CHANNELS__;
+
 /**
  * 网页更新拿来判断「要不要弹提示」的版本号（SW 清单的 appVersion 与页面两边用同一个式子算）。
  * 正式版就是 APP_VERSION 那半截，只有大版本才打扰正在用的人；canary 拼上构建号，每次发布都弹，
@@ -62,6 +66,7 @@ export const isChannelChoiceSettled = (buildChannel: ReleaseChannel = RELEASE_CH
 /** 写下新的通道选择，并标记「刚切过」，到达那一边据此补登记推送。 */
 export const writeChosenChannel = (channel: ReleaseChannel): void => {
   writeKey(RELEASE_CHANNEL_STORAGE_KEY, channel);
+  if (readKey(RELEASE_CHANNEL_STORAGE_KEY) !== channel) throw new Error('无法在本机保存版本选择');
   writeKey(CANARY_BOOT_ATTEMPTS_KEY, null);
   writeKey(CHANNEL_ARRIVAL_KEY, '1');
   writeKey(CANARY_WELCOMED_KEY, null);
@@ -97,6 +102,15 @@ export const CANARY_DOT_HIDDEN_KEY = 'sullyos_canary_dot_hidden';
 /** 设置里切换开关时通知黄点重新读取。 */
 export const CANARY_DOT_CHANGED_EVENT = 'sullyos-canary-dot-changed';
 
+/**
+ * 属于当前设备/浏览器的 canary 通道状态键（通道选择、启动计数、回退提示、落地标记、
+ * 黄点显隐、更新日志已读）。这些键各用户空间共用，但不随备份带走，恢复时也不改写本机通道。
+ */
+export const isCanaryDeviceStorageKey = (key: string): boolean =>
+  key === RELEASE_CHANNEL_STORAGE_KEY ||
+  key === CHANNEL_ARRIVAL_KEY ||
+  key.startsWith('sullyos_canary_');
+
 export const readCanaryDotHidden = (): boolean => readKey(CANARY_DOT_HIDDEN_KEY) === '1';
 
 export const writeCanaryDotHidden = (hidden: boolean): void => {
@@ -118,12 +132,14 @@ export const watchCanaryBootHealth = (root: HTMLElement, buildChannel: ReleaseCh
 export interface CanaryJoinContext {
   hostname: string;
   native: boolean;
+  bundledAndroid?: boolean;
   /** 没开主动消息 2.0 就是 null；开着时报那台 Worker 能不能自更新、认不认通道。 */
   amsg: { selfUpdateSupported: boolean; workerChannel: ReleaseChannel | null } | null;
 }
 
 /** 为什么不能加入；能加入返回 null。文案直接显示在按钮下面。 */
 export const describeCanaryJoinBlocker = (context: CanaryJoinContext): string | null => {
+  if (context.native && context.bundledAndroid && context.hostname === 'localhost') return null;
   if (context.native) return 'canary 只提供网页版。';
   if (context.hostname !== CANARY_HOST) return `canary 只在 ${CANARY_HOST} 上提供，这里的数据去不了那边。`;
   if (context.amsg) {

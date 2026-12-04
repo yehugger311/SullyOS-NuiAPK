@@ -50,11 +50,14 @@ export const workerBundleOptions = {
   // resolve 失败，比静默塞进裸导入强。
   alias: {
     '@capacitor/core': resolve(root, 'scripts/worker-stubs/capacitor-core.ts'),
+    '@capacitor/filesystem': resolve(root, 'scripts/worker-stubs/capacitor-filesystem.ts'),
   },
   // cloudflare:* 是运行时自带的内置模块（amsg 用 cloudflare:workers 的 DurableObject
   // 基类）。它们不在 node_modules 里，不标 external 的话 esbuild 会当成缺失依赖报错。
   external: ['cloudflare:*'],
   define: {
+    // Worker 模块没有 Vite 注入的环境。共用模块只读取默认值，网页统计等配置也不进入 Worker。
+    'import.meta.env': '{}',
     __BUILD_BRANCH__: JSON.stringify(readBranch()),
     __BUILD_COMMIT__: JSON.stringify(readCommit()),
     __BUILD_TIME__: JSON.stringify(formatBuildTimeUtc8()),

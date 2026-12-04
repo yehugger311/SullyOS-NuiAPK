@@ -1,8 +1,12 @@
+import { IS_IOS_PACKAGE } from './iosPackage';
+
 let hasInstalledIOSStandaloneWorkaround = false;
 let stableStandaloneHeight = 0;
 // 这台设备要不要做键盘避让（iOS 全屏 PWA / 安卓浏览器）。装载时定下，
 // setViewportVars 靠它决定要不要碰 body 上的键盘态标记——普通桌面浏览器一律不碰。
 let keyboardFixesEnabled = false;
+let nativeFitsIme = false;
+let androidImeState: 'unknown' | 'docked' | 'hidden' = 'unknown';
 // 安全区只在旋转 / 窗口尺寸变化时才变，缓存探测结果，避免 visualViewport 滚动、聚焦时反复同步重排。
 // 上下各自独立缓存：某边读到非 0 才锁定；iOS 启动早期某边可能瞬时为 0，此时该边不锁、下次继续探测，
 // 避免「一边真值、一边瞬时 0」被整体锁死（否则 home 条避让会失效，直到旋转/尺寸变化才恢复）。
@@ -61,7 +65,9 @@ export const isStandaloneDisplayMode = (): boolean => {
     return window.matchMedia?.('(display-mode: standalone)').matches || !!(window.navigator as Navigator & { standalone?: boolean }).standalone;
 };
 
-export const isIOSStandaloneWebApp = (): boolean => isIOSDevice() && isStandaloneDisplayMode();
+// iOS 安装包也走这条：它和全屏 PWA 一样常驻系统状态栏、没有地址栏，键盘弹出时网页窗口整体缩短
+// （Keyboard.resize = native）。WKWebView 不报 display-mode: standalone，所以单独认构建。见 docs/ios-package.md。
+export const isIOSStandaloneWebApp = (): boolean => IS_IOS_PACKAGE || (isIOSDevice() && isStandaloneDisplayMode());
 
 // 安卓机（Chrome / Edge 等）。安卓普通浏览器弹软键盘时经常不按 interactive-widget=resizes-content
 // 回流，而是缩小可视区、把整页往上顶（顶栏被切、退出重进才恢复）。需要和 iOS 全屏 PWA 一样，
@@ -105,8 +111,9 @@ const setViewportVars = () => {
     if (typeof document === 'undefined') return;
     const shouldStabilizeHeight = isIOSStandaloneWebApp();
     const innerHeight = Math.round(window.innerHeight);
-    const viewportHeight = Math.round(window.visualViewport?.height || innerHeight);
-    const viewportOffsetTop = Math.round(window.visualViewport?.offsetTop || 0);
+    const useWindowHeight = nativeFitsIme || androidImeState === 'hidden';
+    const viewportHeight = useWindowHeight ? innerHeight : Math.round(window.visualViewport?.height || innerHeight);
+    const viewportOffsetTop = useWindowHeight ? 0 : Math.round(window.visualViewport?.offsetTop || 0);
     const containedStatusBar = document.documentElement.hasAttribute('data-ios-status-bar-contained');
     // iOS can settle viewport-fit with only a visualViewport resize, not window.resize.
     // Discard cover's cached 62/34px insets before measuring the contained viewport.
@@ -145,6 +152,12 @@ const setViewportVars = () => {
         if (keyboardOpen && viewportOffsetTop > 0) {
             window.scrollTo(0, 0);
         }
+    } else if (nativeFitsIme) {
+        // MainActivity already fits the WebView above the IME. Its layout and visual
+        // viewport events can arrive in either order during a keyboard animation.
+        fullAppHeight = innerHeight;
+        keyboardInset = 0;
+        keyboardOpen = androidImeState === 'docked';
     } else {
         stableStandaloneHeight = 0;
         // obscuredHeight = 被软键盘盖住的高度。安卓浏览器若按 resizes-content 回流，
@@ -182,22 +195,29 @@ const setViewportVars = () => {
     // 使用经过脏值保护的高度，不能把动画期 visualViewport 的 80px 直接拿来裁根页面。
     const visibleAppHeight = shouldStabilizeHeight && !keyboardOpen ? fullAppHeight - bottomSafeInset : fullAppHeight;
     document.documentElement.style.setProperty('--app-visible-height', `${visibleAppHeight}px`);
-    document.documentElement.style.setProperty('--visual-viewport-height', `${viewportHeight}px`);
+    // 弹窗靠它限高。键盘动画期的脏值（几十 px）若原样写进去、之后又漏发 resize，
+    // 弹窗会一直被压成一行，所以与 app 高度共用同一道 150px 护栏，脏值时退回稳定高度。
+    const usableViewportHeight = viewportHeight > 150
+        ? viewportHeight
+        : (shouldStabilizeHeight && stableStandaloneHeight > 150 ? stableStandaloneHeight : innerHeight);
+    document.documentElement.style.setProperty('--visual-viewport-height', `${usableViewportHeight}px`);
     document.documentElement.style.setProperty('--keyboard-inset', `${keyboardInset}px`);
     document.documentElement.style.setProperty('--standalone-safe-area-bottom', `${bottomSafeInset}px`);
     document.documentElement.style.setProperty('--standalone-safe-area-top', `${topSafeInset}px`);
 };
 
-export const installIOSStandaloneWorkaround = () => {
+export const installIOSStandaloneWorkaround = (options: { nativeFitsIme?: boolean } = {}) => {
     if (typeof window === 'undefined' || typeof document === 'undefined') return;
     if (hasInstalledIOSStandaloneWorkaround) return;
 
     hasInstalledIOSStandaloneWorkaround = true;
+    nativeFitsIme = options.nativeFitsIme === true;
     const useStandaloneFixes = isIOSStandaloneWebApp();
     // iOS 全屏 PWA 与安卓浏览器都需要这套键盘避让：可视区一变矮就挂 keyboard 类 + 锁外层滚动。
     // 安卓 Chrome/Edge 弹键盘时会把整页顶起，同样靠这套压回去。
     const ios = isIOSDevice();
-    const useKeyboardFixes = ios || isAndroidDevice();
+    const android = nativeFitsIme || isAndroidDevice();
+    const useKeyboardFixes = ios || android;
     document.documentElement.classList.toggle('sully-ios', ios);
     keyboardFixesEnabled = useKeyboardFixes;
     if (useStandaloneFixes) {
@@ -231,6 +251,9 @@ export const installIOSStandaloneWorkaround = () => {
         setViewportVars();
 
         const target = event.target;
+        // The docked chat composer is already kept in view by the native resize.
+        // Scrollable forms still get the usual focus reveal.
+        if (nativeFitsIme && target.matches('.sully-chat-inputbar .sully-chat-textarea')) return;
         window.requestAnimationFrame(() => {
             window.requestAnimationFrame(() => {
                 if (document.activeElement !== target) return;
@@ -269,12 +292,36 @@ export const installIOSStandaloneWorkaround = () => {
 
     window.addEventListener('resize', handleSafeAreaChange);
     window.addEventListener('orientationchange', handleSafeAreaChange);
-    window.visualViewport?.addEventListener('resize', handleViewportChange);
-    window.visualViewport?.addEventListener('scroll', handleViewportChange);
+    if (android) {
+        // Native IME events can precede WebView's last (occasionally missing) viewport resize.
+        window.addEventListener('keyboardDidHide', () => {
+            androidImeState = 'hidden';
+            setViewportVars();
+            if (!nativeFitsIme) window.requestAnimationFrame(setViewportVars);
+        });
+        if (nativeFitsIme) {
+            window.addEventListener('keyboardDidShow', event => {
+                const docked = 'keyboardHeight' in event && typeof event.keyboardHeight === 'number' && event.keyboardHeight > 0;
+                androidImeState = docked ? 'docked' : 'unknown';
+                setViewportVars();
+            });
+        } else {
+            window.addEventListener('keyboardWillShow', () => { androidImeState = 'unknown'; setViewportVars(); });
+        }
+        window.addEventListener('pageshow', handleViewportChange);
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden && nativeFitsIme) androidImeState = 'unknown';
+            if (!document.hidden) setViewportVars();
+        });
+    }
+    if (!nativeFitsIme) {
+        window.visualViewport?.addEventListener('resize', handleViewportChange);
+        window.visualViewport?.addEventListener('scroll', handleViewportChange);
+    }
     if (useKeyboardFixes) {
         document.addEventListener('focusin', handleFocusIn);
         document.addEventListener('focusout', handleFocusOut);
-        document.addEventListener('touchmove', handleTouchMove, { passive: false });
+        if (!nativeFitsIme) document.addEventListener('touchmove', handleTouchMove, { passive: false });
     }
     setViewportVars();
 

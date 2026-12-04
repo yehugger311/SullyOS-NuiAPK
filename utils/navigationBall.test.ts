@@ -2,17 +2,25 @@
 import React, { act } from 'react';
 import { Simulate } from 'react-dom/test-utils';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import NavigationBall, { DraggableNavigationBall } from '../components/os/NavigationBall';
 import NavigationBallSettings from '../components/settings/NavigationBallSettings';
 import { NAVIGATION_SLOT_APPS, resetNavigationBallPosition, setNavigationBallEnabled, setNavigationBallSlot } from './navigationBall';
-import { AppID } from '../types';
+import { AppID, type ApiPreset } from '../types';
+import { handleLocalBack } from './localBackHandlers';
 import { requestSettingsFocus, useSettingsFocus } from './settingsNavigation';
-const state = vi.hoisted(() => ({ isLocked: false, handleBack: vi.fn(), closeApp: vi.fn(), openApp: vi.fn() }));
+const state = vi.hoisted(() => ({
+  isDataLoaded: true, theme: {}, realtimeConfig: {}, cloudBackupConfig: {}, characters: [], characterGroups: [], groups: [], userProfile: {},
+  availableModels: [], sysOperation: { status: 'idle' }, isLocked: false, handleBack: vi.fn(), closeApp: vi.fn(), openApp: vi.fn(), addToast: vi.fn(), updateApiConfig: vi.fn(),
+  apiConfig: { baseUrl: 'https://first.test', model: 'first', apiKey: 'first-key' }, apiPresets: [] as ApiPreset[],
+}));
+const sync = vi.hoisted(() => vi.fn());
+vi.mock('./amsgStateSync', () => ({ syncAmsgLlmCredentials: sync }));
 vi.mock('../context/OSContext', () => ({ useOS: () => state }));
 vi.mock('./iosStandalone', () => ({ isIOSStandaloneWebApp: () => false, readSafeAreaInsets: () => ({ top: 20, bottom: 24 }) }));
 let root: Root, host: HTMLDivElement;
 let resize: () => void;
+beforeAll(async () => { await import('../apps/Settings'); await import('../components/settings/NavigationSlotPicker'); }, 30000);
 beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   localStorage.clear(); setNavigationBallEnabled(false); state.isLocked = false; vi.clearAllMocks();
@@ -24,6 +32,55 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const render = async (element: React.ReactNode) => act(async () => root.render(element));
 const click = async (button: Element) => act(async () => (button as HTMLElement).click());
+it('悬浮球页签独立控制音乐、快捷导航和 API 球，复位音乐位置保留开关', async () => {
+  localStorage.setItem('globalMiniPlayer.enabled.v1', '0');
+  localStorage.setItem('globalMiniPlayer.bubblePos.v1', '{"x":40,"y":60}');
+  await render(React.createElement(NavigationBallSettings));
+  await click(host.querySelector('[aria-expanded="false"]')!);
+  const tab = (name: string) => host.querySelector(`[role="tab"][aria-label="${name}"]`)!;
+  await click(tab('音乐'));
+  expect(host.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('false');
+  await click([...host.querySelectorAll('button')].find(button => button.textContent === '恢复默认位置')!);
+  expect(localStorage.getItem('globalMiniPlayer.bubblePos.v1')).toBeNull();
+  expect(localStorage.getItem('globalMiniPlayer.enabled.v1')).toBe('0');
+  await click(host.querySelector('[role="switch"]')!);
+  await click(tab('API 切换'));
+  await click(host.querySelector('[role="switch"]')!);
+  expect(JSON.parse(localStorage.getItem('os_api_floatball')!).enabled).toBe(true);
+  await click(tab('快捷导航'));
+  expect(host.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('false');
+  await click(tab('音乐'));
+  expect(host.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true');
+});
+it('在当前页面打开聊天预设，取消不改配置，选中整套同步，空库原地打开 API 配置', async () => {
+  const preset = { id: 'second', name: '备用', config: { baseUrl: 'https://second.test', apiKey: 'second-key', model: 'second' } };
+  state.apiPresets = [preset];
+  await act(async () => {
+    setNavigationBallEnabled(true);
+    setNavigationBallSlot(0, { appId: AppID.Settings, entryId: 'chat-presets' });
+  });
+  await render(React.createElement(NavigationBall));
+  const open = async () => {
+    await click(host.querySelector('.navigation-ball-toggle')!);
+    await click(host.querySelector('[aria-label="打开设置 › API 配置 › 切换聊天 API 预设"]')!);
+  };
+  await open();
+  const close = () => [...host.querySelectorAll('dialog button')].find(b => b.textContent === '关闭')!;
+  await vi.waitFor(() => expect(close()).toBeTruthy());
+  expect(host.querySelector('dialog input')).toBeNull();
+  await click(close());
+  expect(state.updateApiConfig).not.toHaveBeenCalled();
+  await open(); await click(host.querySelector('.api-preset-row button')!);
+  expect(host.querySelector('dialog')).toBeNull();
+  expect(state.updateApiConfig).toHaveBeenCalledWith(expect.objectContaining({ ...preset.config, presetId: preset.id, apiType: 'openai' }));
+  expect(sync).toHaveBeenCalledOnce();
+  expect(state.openApp).not.toHaveBeenCalled();
+  state.apiPresets = [];
+  await render(React.createElement(NavigationBall));
+  await open();
+  expect(host.querySelector('[role=dialog][aria-label="API 配置"]')).toBeTruthy();
+  expect(state.openApp).not.toHaveBeenCalled();
+});
 it('starts disabled, enables from settings immediately, separates back/home and hides on lock/disable', async () => {
   await render(React.createElement(React.Fragment, null, React.createElement(NavigationBallSettings), React.createElement(NavigationBall)));
   expect(host.querySelector('.navigation-ball')).toBeNull();
@@ -72,6 +129,19 @@ it('clamps dragging and restored position to safe bounds, saves only on release 
   vi.mocked(host.getBoundingClientRect).mockReturnValue({ width: 180, height: 180, left: 0, top: 0 } as DOMRect);
   await act(async () => resize()); expect(panel.style.maxHeight).toBe('112px'); expect(panel.style.overflowY).toBe('auto');
 });
+it('外壳挂载时还没排版（0×0）：等尺寸正常后仍在右下角，不被夹到左上；尺寸临时变小后恢复原位', async () => {
+  vi.mocked(host.getBoundingClientRect).mockReturnValue({ width: 0, height: 0, left: 0, top: 0 } as DOMRect);
+  await render(React.createElement(DraggableNavigationBall, { onBack: vi.fn(), onHome: vi.fn(), onApi: vi.fn(), onShortcut: vi.fn(), onConfigure: vi.fn() }));
+  const wrapper = host.querySelector('.navigation-ball') as HTMLElement;
+  vi.mocked(host.getBoundingClientRect).mockReturnValue({ width: 320, height: 600, left: 0, top: 0 } as DOMRect);
+  await act(async () => resize());
+  expect(wrapper.style.left).toBe('264px'); expect(wrapper.style.top).toBe('460px');
+  vi.mocked(host.getBoundingClientRect).mockReturnValue({ width: 320, height: 200, left: 0, top: 0 } as DOMRect);
+  await act(async () => resize());
+  vi.mocked(host.getBoundingClientRect).mockReturnValue({ width: 320, height: 600, left: 0, top: 0 } as DOMRect);
+  await act(async () => resize());
+  expect(wrapper.style.left).toBe('264px'); expect(wrapper.style.top).toBe('460px');
+});
 it('opens API directly, migrates and persists four slots including Settings and rejects hidden/invalid entries', async () => {
   const apiFocus = vi.fn(), navigationFocus = vi.fn();
   function FocusTargets() {
@@ -89,10 +159,12 @@ it('opens API directly, migrates and persists four slots including Settings and 
   await action('打开Message'); expect(state.openApp).toHaveBeenLastCalledWith(AppID.Chat);
   await click(host.querySelector('.navigation-ball-toggle')!);
   await click([...host.querySelectorAll('.navigation-ball-panel button')].find(button => button.textContent === 'API 配置')!);
-  expect(state.openApp).toHaveBeenLastCalledWith(AppID.Settings); expect(apiFocus).toHaveBeenCalledOnce();
+  expect(host.querySelector('[aria-label="API 配置"][role=dialog]')).toBeTruthy(); expect(apiFocus).not.toHaveBeenCalled();
+  await act(async () => { handleLocalBack(); });
   await action('打开设置');
-  expect(state.openApp).toHaveBeenLastCalledWith(AppID.Settings); expect(apiFocus).toHaveBeenCalledOnce();
-  await act(async () => setNavigationBallSlot(2, null)); await action('设置 App 槽位 3'); expect(navigationFocus).toHaveBeenCalledOnce();
+  expect(state.openApp).toHaveBeenLastCalledWith(AppID.Settings); expect(apiFocus).not.toHaveBeenCalled();
+  await act(async () => setNavigationBallSlot(2, null)); await action('设置 App 槽位 3'); expect(host.querySelector('[role=dialog] [role=switch]')).toBeTruthy(); expect(navigationFocus).not.toHaveBeenCalled();
+  await act(async () => { handleLocalBack(); });
   expect(NAVIGATION_SLOT_APPS.some(app => app.id === AppID.CharCreatorDev || app.id === AppID.ThemeMaker || app.id === AppID.WorldHome)).toBe(false);
   localStorage.setItem('sully_navigation_ball_slots_v1', JSON.stringify([AppID.Room, 'invalid', AppID.CharCreatorDev]));
   await act(async () => window.dispatchEvent(new StorageEvent('storage', { key: 'sully_navigation_ball_slots_v1' })));

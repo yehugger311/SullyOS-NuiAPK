@@ -9,7 +9,7 @@ import { Gear, User as UserIcon, Crosshair, Play as PlayIcon, Pause as PauseIcon
 import {
   C, Sparkle, CrossStar, MizuHeader, SearchBar, SongRow, MiniPlayer,
   VinylDisc, GlassProgress, PlayControls, BokehBg,
-  MetaChip, SubActions, ArtistLinks, TogetherHeader,
+  MetaChip, SubActions, ArtistLinks, TogetherHeader, FIELD_BORDER,
 } from './music/MusicUI';
 import NeteaseProfilePage from './music/NeteaseProfilePage';
 import CharVisitPage from './music/CharVisitPage';
@@ -19,10 +19,10 @@ import AlbumDetailPage, { AlbumSource } from './music/AlbumDetailPage';
 import ArtistPage, { ArtistSource } from './music/ArtistPage';
 import CharRecentPage from './music/CharRecentPage';
 import SongActionsSheet from './music/SongActionsSheet';
-import {
-  MINIPLAYER_ENABLED_KEY, MINIPLAYER_CMD_EVENT, MiniPlayerCmd,
-} from '../components/os/GlobalMiniPlayer';
+import { useMusicBallEnabled, setMusicBallEnabled, resetMusicBallPosition } from '../utils/musicBallSettings';
+import LocalLibraryPage from './music/LocalLibraryPage';
 import { shareOrDownloadBlob } from '../utils/shareExport';
+import { packageHas } from '../utils/iosPackage';
 
 // ------------------------- 工具 -------------------------
 const fmtTime = (s: number) => {
@@ -32,9 +32,18 @@ const fmtTime = (s: number) => {
   return `${m}:${ss.toString().padStart(2, '0')}`;
 };
 
-type View = 'search' | 'settings' | 'player' | 'profile' | 'visit_char' | 'playlist_detail' | 'comments' | 'album_detail' | 'artist' | 'char_recent';
+type View = 'search' | 'settings' | 'player' | 'profile' | 'visit_char' | 'playlist_detail' | 'comments' | 'album_detail' | 'artist' | 'char_recent' | 'local';
 
 // ========================= 主组件 =========================
+// 音质档位：值是网易云接口的枚举，按钮上显示中文
+const QUALITY_OPTIONS = [
+  ['standard', '标准'],
+  ['higher', '较高'],
+  ['exhigh', '极高'],
+  ['lossless', '无损'],
+  ['hires', 'Hi-Res'],
+] as const;
+
 const MusicApp: React.FC = () => {
   const { closeApp, addToast, characters, userProfile } = useOS();
   const {
@@ -50,15 +59,12 @@ const MusicApp: React.FC = () => {
     regeneratingId, regeneratingStatus,
   } = useMusic();
   const [showQueue, setShowQueue] = useState(false);
-  // 全局音乐悬浮球开关（状态存 localStorage，改动时用 CustomEvent 即时通知球本体）
-  const [miniBallOn, setMiniBallOn] = useState<boolean>(() => {
-    try { return localStorage.getItem(MINIPLAYER_ENABLED_KEY) !== '0'; } catch { return true; }
-  });
-  const sendMiniBallCmd = (cmd: MiniPlayerCmd) => {
-    window.dispatchEvent(new CustomEvent(MINIPLAYER_CMD_EVENT, { detail: cmd }));
-  };
+  const miniBallOn = useMusicBallEnabled();
   const isCurrentRegenerating = !!current && current.id === regeneratingId;
   const [showMusicCookie, setShowMusicCookie] = useState(false);
+  // 诊断结果直接显示在按钮下方（不用原生 alert），方便截图发给排障的人
+  const [diagLines, setDiagLines] = useState<string[] | null>(null);
+  const [diagRunning, setDiagRunning] = useState(false);
   // 把对轴入口和单曲循环按钮移到 SubActions 里，避免散乱
   // 下载本地生成的歌曲到本地文件系统
   const downloadCurrentLocal = useCallback(async () => {
@@ -114,7 +120,10 @@ const MusicApp: React.FC = () => {
   // 把 OS toast 注入到 Music Context（这样全局播放报错也能弹 toast）
   useEffect(() => { setToastHandler(addToast); }, [addToast, setToastHandler]);
 
-  const [view, setView] = useState<View>('profile');
+  // iOS 包没有网易云音源（docs/ios-package.md）：搜索、登录、歌单、角色音乐角落都不出现，打开就是本地音乐
+  const neteaseOn = packageHas('neteaseMusic');
+  const homeView: View = neteaseOn ? 'profile' : 'local';
+  const [view, setView] = useState<View>(homeView);
   // 显示开关挂在整个 App 上，离开设置页要收回，否则下次进来 Cookie 还是明文
   useEffect(() => { if (view !== 'settings') setShowMusicCookie(false); }, [view]);
   const needsAccount = view !== 'settings';
@@ -269,6 +278,7 @@ const MusicApp: React.FC = () => {
       [view !== 'profile', () => setView('profile')],
   ]);
   useAppShortcut(ShortcutAppID.Music, intent => {
+    if (!neteaseOn) { setView('local'); return; }
     setVisitCharId(intent.characterId || null);
     setView(intent.entryId === 'visit_char' ? (intent.characterId ? 'visit_char' : 'profile') : (intent.entryId || 'profile') as View);
   });
@@ -394,7 +404,7 @@ const MusicApp: React.FC = () => {
               <Sparkle size={12} className="absolute -top-1 -right-3" color={C.sakura} delay={0.8} />
               <Sparkle size={8} className="absolute -bottom-2 -left-2" color={C.lavender} delay={1.5} />
             </div>
-            <div className="text-xs italic" style={{ color: C.faint, fontFamily: `'Georgia', serif` }}>
+            <div className="text-xs italic" style={{ color: C.muted, fontFamily: `'Georgia', serif` }}>
               搜一首想听的歌吧
             </div>
           </div>
@@ -454,7 +464,7 @@ const MusicApp: React.FC = () => {
           ? `linear-gradient(180deg, #fff5f8 0%, ${C.bg} 55%, ${C.bgDeep} 100%)`
           : `linear-gradient(180deg, #ffffff 0%, ${C.bg} 60%, ${C.bgDeep} 100%)` }}>
         <BokehBg />
-        <MizuHeader title="Now Playing" onBack={() => setView('search')} />
+        <MizuHeader title="正在播放" onBack={() => setView(neteaseOn ? 'search' : 'local')} />
 
         <div className="flex-1 flex flex-col items-center px-5 pt-4 pb-3 relative z-10 overflow-hidden">
           {/* 一起听徽章 —— 进入特殊外观 */}
@@ -469,7 +479,7 @@ const MusicApp: React.FC = () => {
             </div>
           )}
           <div className="shrink-0 mt-1 relative" style={isTogether ? { filter: `drop-shadow(0 0 22px ${C.sakura}66)` } : undefined}>
-            <VinylDisc albumPic={current.albumPic} playing={playing} size={150} bitrate={bitrateMap[cfg.quality]} />
+            <VinylDisc albumPic={current.albumPic} playing={playing} size={150} bitrate={current.localFileId != null ? undefined : bitrateMap[cfg.quality]} />
             {/* 重录中覆盖层 — 只在本地歌且 regeneratingId 匹配时显示 */}
             {isCurrentRegenerating && (
               <div className="absolute inset-0 rounded-full flex items-center justify-center pointer-events-none"
@@ -536,7 +546,7 @@ const MusicApp: React.FC = () => {
               <div className="pt-6 flex flex-col items-center gap-2" style={{ color: C.faint }}>
                 <Sparkle size={12} color={C.glow} />
                 <span className="text-[11px] italic tracking-wider" style={{ fontFamily: `'Noto Serif','Georgia',serif` }}>
-                  {loadingSong ? 'loading...' : 'no lyrics'}
+                  {loadingSong ? '加载中…' : '暂无歌词'}
                 </span>
               </div>
             ) : (
@@ -618,10 +628,6 @@ const MusicApp: React.FC = () => {
           </div>
 
           <div className="w-full shrink-0 max-w-sm">
-            <div className="flex justify-between items-center mb-2 px-0.5">
-              <MetaChip>{fmtTime(progress)}</MetaChip>
-              <MetaChip>{fmtTime(duration)}</MetaChip>
-            </div>
             <GlassProgress progress={progress} duration={duration} fmtTime={fmtTime} onSeek={seek} />
           </div>
 
@@ -683,7 +689,8 @@ const MusicApp: React.FC = () => {
             <SubActions
               liked={liked}
               likeStatus={current.local || !cfg.cookie ? 'ready' : likesStatus}
-              onLike={async () => {
+              // 导入的文件不进「一起写的歌」，也没有网易云的喜欢列表
+              onLike={current.localFileId != null ? undefined : async () => {
                 if (!current.local && cfg.cookie && likesStatus === 'error') { retryAccount(); return; }
                 if (await toggleLike()) trackEvent('收藏或取消收藏当前歌', { action: liked ? 'unlike' : 'like' });
               }}
@@ -731,7 +738,7 @@ const MusicApp: React.FC = () => {
             </div>
             <input className="w-full rounded-xl px-3 py-2 outline-none text-xs shizuku-glass" value={cfg.workerUrl}
               onChange={e => setDraft({ workerUrl: e.target.value })} placeholder={effectiveWorkerUrl}
-              style={{ color: C.text }} />
+              style={{ color: C.text, border: FIELD_BORDER }} />
             <div className="text-[9px] mt-1.5 italic" style={{ color: C.faint }}>
               {followsCentral
                 ? <>跟随「设置 → 网络代理」：{effectiveWorkerUrl}</>
@@ -766,7 +773,7 @@ const MusicApp: React.FC = () => {
                   setShowMusicCookie(Boolean(next.trim()));
                 }}
                 placeholder="MUSIC_U=xxx 或直接粘贴值..."
-                style={{ color: C.text, fontFamily: 'monospace', resize: 'none' }}
+                style={{ color: C.text, fontFamily: 'monospace', resize: 'none', border: FIELD_BORDER }}
               />
             )}
             <div className="text-[9px] mt-1.5 italic" style={{ color: C.faint }}>
@@ -778,7 +785,7 @@ const MusicApp: React.FC = () => {
               <Sparkle size={6} color={C.lavender} delay={1} /> 音质
             </div>
             <div className="grid grid-cols-5 gap-1.5">
-              {(['standard', 'higher', 'exhigh', 'lossless', 'hires'] as const).map(q => (
+              {QUALITY_OPTIONS.map(([q, label]) => (
                 <button key={q} onClick={() => { setDraft({ quality: q }); trackEvent('切换音质档位', { quality: q }); }}
                   className="py-2 rounded-xl text-[10px] transition-all"
                   style={{
@@ -788,10 +795,10 @@ const MusicApp: React.FC = () => {
                     boxShadow: cfg.quality === q ? `0 2px 12px ${C.glow}30` : 'none',
                     backdropFilter: 'blur(8px)',
                   }}
-                >{q}</button>
+                >{label}</button>
               ))}
             </div>
-            <div className="text-[9px] mt-1.5 italic" style={{ color: C.faint }}>lossless / hires 需要黑胶 SVIP</div>
+            <div className="text-[9px] mt-1.5 italic" style={{ color: C.faint }}>无损 / Hi-Res 需要黑胶 SVIP</div>
           </div>
           <div className="rounded-2xl p-3.5 shizuku-glass" style={{ boxShadow: `0 2px 16px ${C.glow}08` }}>
             <div className="text-[10px] mb-2 tracking-wider flex items-center gap-1.5" style={{ color: C.muted }}>
@@ -803,15 +810,8 @@ const MusicApp: React.FC = () => {
                 <div className="text-[9px] mt-0.5 italic" style={{ color: C.faint }}>含桌面；后台放歌时可快捷控制播放</div>
               </div>
               <button
-                onClick={() => {
-                  const next = !miniBallOn;
-                  setMiniBallOn(next);
-                  try {
-                    if (next) localStorage.removeItem(MINIPLAYER_ENABLED_KEY);
-                    else localStorage.setItem(MINIPLAYER_ENABLED_KEY, '0');
-                  } catch {}
-                  sendMiniBallCmd({ type: 'set-enabled', enabled: next });
-                }}
+                onClick={() => setMusicBallEnabled(!miniBallOn)}
+                role="switch" aria-checked={miniBallOn}
                 className="shrink-0 w-11 h-6 rounded-full relative transition-all"
                 style={{
                   background: miniBallOn ? `linear-gradient(135deg, ${C.primary}, ${C.accent})` : 'rgba(0,0,0,0.12)',
@@ -827,7 +827,7 @@ const MusicApp: React.FC = () => {
             </div>
             <button
               onClick={() => {
-                sendMiniBallCmd({ type: 'reset-pos' });
+                resetMusicBallPosition();
                 addToast('悬浮球已回到默认位置（右下角）', 'success');
               }}
               className="w-full mt-2.5 py-2 rounded-xl text-[10px] tracking-wider shizuku-glass transition-all"
@@ -839,8 +839,11 @@ const MusicApp: React.FC = () => {
           </div>
           <div className="space-y-3 pt-1">
             <button
+              disabled={diagRunning}
               onClick={async () => {
                 trackEvent('运行音乐服务诊断');
+                setDiagRunning(true);
+                setDiagLines(null);
                 const lines: string[] = [];
                 const ck = normalizeCookie(cfg.cookie);
                 lines.push(`Worker: ${effectiveWorkerUrl}${followsCentral ? '（跟随中心）' : '（音乐单独设的）'}`);
@@ -879,11 +882,21 @@ const MusicApp: React.FC = () => {
                     lines.push(urlTxt.slice(0, 400));
                   }
                 } catch (e: any) { lines.push(`异常: ${e.message}`); }
-                alert(lines.join('\n'));
+                setDiagLines(lines);
+                setDiagRunning(false);
               }}
-              className="w-full py-2.5 rounded-2xl text-[10px] tracking-wider shizuku-glass transition-all"
+              className="w-full py-2.5 rounded-2xl text-[10px] tracking-wider shizuku-glass transition-all disabled:opacity-60"
               style={{ color: C.vip, border: `1px solid ${C.vip}30` }}
-            >诊断（搜索晴天）</button>
+            >{diagRunning ? '诊断中…' : '诊断（搜索晴天）'}</button>
+            {diagLines && (
+              <div className="rounded-2xl p-3 shizuku-glass" style={{ border: `1px solid ${C.vip}30` }}>
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="text-[10px] tracking-wider" style={{ color: C.muted }}>诊断结果</span>
+                  <button type="button" onClick={() => setDiagLines(null)} className="text-[10px] underline" style={{ color: C.primary }}>收起</button>
+                </div>
+                <pre className="text-[10px] whitespace-pre-wrap break-all select-text" style={{ color: C.text, fontFamily: 'monospace' }}>{diagLines.join('\n')}</pre>
+              </div>
+            )}
             <button onClick={commit}
               className="w-full py-3 rounded-2xl text-xs text-white tracking-wider transition-all relative overflow-hidden"
               style={{ background: `linear-gradient(135deg, ${C.primary}, ${C.accent})`, boxShadow: `0 3px 18px ${C.glow}30` }}>
@@ -901,17 +914,24 @@ const MusicApp: React.FC = () => {
 
   return (
     <div className="absolute inset-0 overflow-hidden">
-      {view === 'search' && renderSearch()}
+      {neteaseOn && view === 'search' && renderSearch()}
       {view === 'player' && renderPlayer()}
-      {view === 'settings' && renderSettings()}
-      {view === 'profile' && (
+      {neteaseOn && view === 'settings' && renderSettings()}
+      {neteaseOn && view === 'profile' && (
         <NeteaseProfilePage
           onBack={closeApp}
           onOpenPlayer={openPlayer}
           onOpenSearch={() => setView('search')}
           onOpenSettings={() => setView('settings')}
+          onOpenLocal={() => setView('local')}
           onVisitChar={id => { setVisitCharId(id); setView('visit_char'); trackEvent('进入角色音乐角落'); }}
           onOpenPlaylist={pl => { setPlDetail({ kind: 'netease', playlist: pl }); setView('playlist_detail'); }}
+        />
+      )}
+      {view === 'local' && (
+        <LocalLibraryPage
+          onBack={neteaseOn ? () => setView('profile') : closeApp}
+          onOpenPlayer={() => setView('player')}
         />
       )}
       {/* 手动对轴 modal — 全屏覆盖，不开新 view */}
@@ -956,7 +976,7 @@ const MusicApp: React.FC = () => {
             <BokehBg />
             {/* Header */}
             <div className="relative z-10 shizuku-glass-strong"
-              style={{ borderBottom: `1px solid rgba(255,255,255,0.3)`, paddingTop: 'var(--safe-top)' }}>
+              style={{ borderBottom: `1px solid rgba(255,255,255,0.3)`, paddingTop: 'var(--chrome-top)' }}>
               <div className="flex items-center justify-between h-12 px-4">
                 <button onClick={() => setShowLyricSync(false)} className="text-[11px] px-2 py-1 rounded-full" style={{ color: C.muted }}>取消</button>
                 <div className="flex items-center gap-1.5">
@@ -1080,7 +1100,7 @@ const MusicApp: React.FC = () => {
         );
       })()}
 
-      {view === 'visit_char' && visitCharId && (
+      {neteaseOn && view === 'visit_char' && visitCharId && (
         <CharVisitPage
           charId={visitCharId}
           onBack={() => { setView('profile'); setVisitCharId(null); }}

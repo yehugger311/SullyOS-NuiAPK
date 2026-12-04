@@ -5,6 +5,9 @@ import { parseCharCredId } from '../../../utils/amsgLlmCredentials';
 import { AMSG_STATE_NAMESPACE_PREFIX, unpackStateValue } from '../../../utils/amsgFirePack';
 import { isSidechannelKey } from '../../../utils/amsgClientStateDelete';
 import { parsePlateJobInput } from '../../../utils/amsgPlateJob';
+import { isVoyageJobId } from '../../../utils/voyage/execution';
+import { CLOUD_GEN_NAMESPACE, parseCloudGenJobInput } from '../../../utils/amsgCloudGenJob';
+import { CHAT_BLOB_NAMESPACE } from '../../../utils/amsgChatBlobs';
 
 export interface SullyCloudResourceInput {
   type: string;
@@ -37,6 +40,27 @@ export async function resolveSullyCloudOwnership(input: SullyCloudResourceInput)
     : diagnosticRunId(record(record(input.payload).metadata)) ?? diagnosticRunId(record(record(input.task).metadata));
   if (diagnosticId) return { owner: { type: 'diagnostic', id: diagnosticId, label: '主动消息复现' }, kind: 'diagnostic' };
   if (input.type === 'state') {
+    if (input.namespace?.startsWith('amsg:voyage:')) {
+      const rest = input.namespace.slice('amsg:voyage:'.length);
+      const separator = rest.lastIndexOf(':');
+      const jobId = rest.slice(separator+1);
+      if (!isVoyageJobId(jobId)) return null;
+      if (separator>0) {
+        try { return character(decodeURIComponent(rest.slice(0,separator)), 'voyage'); }
+        catch { return null; }
+      }
+        if (typeof input.value === 'string' && (input.key === 'plan' || input.key?.startsWith('experience:') || input.key?.startsWith('api:'))) {
+        try {
+          const v=record(JSON.parse(await unpackStateValue(input.value)));
+          if (v.jobId === jobId && text(v.charId)) return character(String(v.charId),'voyage');
+        } catch { /* explicit ownership can also be provided by the authenticated uploader */ }
+      }
+      return null;
+    }
+    // 聊天图片按内容存一份，同一张可能被几个角色的对话引用，不归任何单个角色：删角色不连带清，
+    // 按保留期过期。不挂 owner 也是为了不让它出现在「按角色彻底移除」里——给它一个共用 owner 的话，
+    // 那个 owner 被停用后补传会被一直拒写。
+    if (input.namespace === CHAT_BLOB_NAMESPACE) return { owner: null, kind: 'chat-blob' };
     if (input.namespace === INSTANT_INPUT_NAMESPACE && typeof input.value === 'string') {
       const envelope = parseInstantInputEnvelope(input.value);
       return envelope ? character(envelope.charId, 'instant-input') : null;
@@ -67,6 +91,12 @@ export async function resolveSullyCloudOwnership(input: SullyCloudResourceInput)
     if (input.namespace === 'amsg:job' && input.key?.startsWith('plate:') && typeof input.value === 'string') {
       try {
         const job = parsePlateJobInput(await unpackStateValue(input.value));
+        return job ? character(job.charId, 'job-input', job.charName) : null;
+      } catch { return null; }
+    }
+    if (input.namespace === CLOUD_GEN_NAMESPACE && typeof input.value === 'string') {
+      try {
+        const job = parseCloudGenJobInput(await unpackStateValue(input.value));
         return job ? character(job.charId, 'job-input', job.charName) : null;
       } catch { return null; }
     }

@@ -4,14 +4,16 @@ import { useOS } from '../context/OSContext';
 import { useBackGuard } from '../hooks/useBackGuard';
 import { DB } from '../utils/db';
 import { AppID, type GalleryImage } from '../types';
-import { useAppShortcut } from '../utils/appShortcutLaunch';
+import { appShortcutLaunch, useAppShortcut } from '../utils/appShortcutLaunch';
 import { resolveRefToDataUrl } from '../utils/blobRef';
 import { readAssistantMessage, splitInlineThinking } from '../utils/assistantThinking';
 import { safeResponseJson } from '../utils/safeApi';
 import ConfirmDialog from '../components/os/ConfirmDialog';
+import BackButton from '../components/os/BackButton';
 import TokenImg from '../components/os/TokenImg';
 import { trackEvent } from '../utils/analytics';
-import { Star } from '@phosphor-icons/react';
+import { CaretRight, ImagesSquare, Star } from '@phosphor-icons/react';
+import VoyagePhotoAlbum from '../components/voyage/VoyagePhotoAlbum';
 import {
     CONTENT_FAVORITES_CHANGED_EVENT,
     getContentFavoriteById,
@@ -75,27 +77,32 @@ interface Album {
 }
 
 const Gallery: React.FC = () => {
-    const { closeApp, characters, apiConfig, addToast } = useOS();
+    const { closeApp, openApp, characters, apiConfig, addToast, theme } = useOS();
     const [album, setAlbum] = useState<Album>({
         charId: null, images: [], status: 'ready',
     });
     const { charId: activeCharId, images } = album;
     const [selectedId, setSelectedId] = useState<string | null>(null);
     const selectedImage = selectedId ? images.find(img => img.id === selectedId) : undefined;
-    const view = selectedImage ? 'detail' : activeCharId ? 'grid' : 'albums';
+    const [travel, setTravel] = useState<{ tripId?: string; photoKey?: string }>();
+    const view = activeCharId && travel ? 'travel' : selectedImage ? 'detail' : activeCharId ? 'grid' : 'albums';
     const [reviewingIds, setReviewingIds] = useState<Set<string>>(() => new Set());
     const isReviewing = selectedId !== null && reviewingIds.has(selectedId);
     const [showChatContext, setShowChatContext] = useState(false);
 
     const openAlbum = (charId: string | null) => {
         setSelectedId(null);
+        setTravel(undefined);
         setAlbum(current => current.charId === charId ? current : { charId, images: [], status: 'loading' });
     };
-    useAppShortcut(AppID.Gallery, intent => openAlbum(intent.characterId || null));
+    useAppShortcut(AppID.Gallery, intent => {
+        openAlbum(intent.characterId || null);
+        if (intent.entryId === 'voyage' && characters.some(c => c.id === intent.characterId)) setTravel({ tripId: intent.resourceId });
+    });
 
     // Long-press delete state
     const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const [confirmDialog, setConfirmDialog] = useState<{ isOpen: boolean; title: string; message: string; variant: 'danger' | 'warning' | 'info'; onConfirm: () => void; } | null>(null);
+    const [confirmDialog, setConfirmDialog] = useState<{ isOpen: boolean; title: string; message: string; variant: 'danger' | 'warning' | 'info'; confirmText: string; onConfirm: () => void; } | null>(null);
 
     // Album image counts
     const [albumCounts, setAlbumCounts] = useState<Record<string, number>>({});
@@ -133,7 +140,11 @@ const Gallery: React.FC = () => {
     };
 
     const handleBack = () => {
-        if (view === 'detail') { setSelectedId(null); setShowChatContext(false); }
+        if (view === 'travel') {
+            if (travel?.photoKey) setTravel({ tripId: travel.tripId });
+            else if (travel?.tripId) setTravel({});
+            else setTravel(undefined);
+        } else if (view === 'detail') { setSelectedId(null); setShowChatContext(false); }
         else if (view === 'grid') openAlbum(null);
         else closeApp();
     };
@@ -151,8 +162,9 @@ const Gallery: React.FC = () => {
             setConfirmDialog({
                 isOpen: true,
                 title: '删除相册',
-                message: `确定要删除「${char?.name || ''}」的所有照片吗？此操作无法撤销。`,
+                message: `确定要删除「${char?.name || ''}」的普通相册照片吗？旅行照片保存在旅途手帐中。`,
                 variant: 'danger',
+                confirmText: '删除',
                 onConfirm: async () => {
                     const imgs = await DB.getGalleryImages(charId);
                     for (const img of imgs) {
@@ -182,6 +194,7 @@ const Gallery: React.FC = () => {
             title: '删除照片',
             message: '确定要删除这张照片吗？',
             variant: 'danger',
+            confirmText: '删除',
             onConfirm: async () => {
                 await DB.deleteGalleryImage(selectedImage.id);
                 setAlbum(current => current.charId === selectedImage.charId
@@ -397,10 +410,8 @@ CRITICAL: Stay in character. If there's conversation context, your comment shoul
     const renderDetail = () => selectedImage && (
         <div className="flex flex-col h-full bg-black relative animate-fade-in">
             {/* Header */}
-            <div className="absolute top-0 left-0 w-full p-4 flex justify-between items-start z-50 pointer-events-none" style={{ paddingTop: 'max(1rem, var(--safe-top))' }}>
-                <button onClick={handleBack} className="text-white bg-black/40 backdrop-blur-md p-2 rounded-full pointer-events-auto active:scale-95 transition-transform hover:bg-black/60 border border-white/10">
-                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-6 h-6"><path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5 8.25 12l7.5-7.5" /></svg>
-                </button>
+            <div className="absolute top-0 left-0 w-full p-4 flex justify-between items-start z-50 pointer-events-none" data-statusbar-tone="light" style={{ paddingTop: 'max(1rem, var(--chrome-top))' }}>
+                <BackButton onClick={handleBack} variant="solid" className="pointer-events-auto" />
                 <div className="flex items-center gap-2 pointer-events-auto">
                     <GalleryFavoriteButton key={selectedImage.id} image={selectedImage} charName={characters.find(char => char.id === selectedImage.charId)?.name || '未知角色'} />
                     <button onClick={handleDeleteImage} className="text-white bg-black/40 backdrop-blur-md p-2 rounded-full active:scale-95 transition-transform hover:bg-red-600/60 border border-white/10">
@@ -411,7 +422,7 @@ CRITICAL: Stay in character. If there's conversation context, your comment shoul
 
             {/* Date badge */}
             {selectedImage.savedDate && (
-                <div className="absolute left-1/2 -translate-x-1/2 z-50" style={{ top: 'max(4rem, calc(var(--safe-top) + 0.5rem))' }}>
+                <div className="absolute left-1/2 -translate-x-1/2 z-50" style={{ top: 'max(4rem, calc(var(--chrome-top) + 0.5rem))' }}>
                     <span className="text-[10px] text-white/60 bg-black/40 backdrop-blur-sm px-3 py-1 rounded-full font-mono">{selectedImage.savedDate}</span>
                 </div>
             )}
@@ -451,6 +462,7 @@ CRITICAL: Stay in character. If there's conversation context, your comment shoul
                                             title: '重新生成照片点评？',
                                             message: '当前的照片点评将被新的生成内容覆盖。',
                                             variant: 'warning',
+                                            confirmText: '重新生成',
                                             onConfirm: () => {
                                                 setConfirmDialog(null);
                                                 void handleReview();
@@ -511,15 +523,17 @@ CRITICAL: Stay in character. If there's conversation context, your comment shoul
 
     return (
         <div className="h-full w-full bg-slate-50 flex flex-col font-light relative">
-            <ConfirmDialog isOpen={!!confirmDialog} title={confirmDialog?.title || ''} message={confirmDialog?.message || ''} variant={confirmDialog?.variant} confirmText="确认" onConfirm={confirmDialog?.onConfirm || (() => setConfirmDialog(null))} onCancel={() => setConfirmDialog(null)} />
+            <ConfirmDialog isOpen={!!confirmDialog} title={confirmDialog?.title || ''} message={confirmDialog?.message || ''} variant={confirmDialog?.variant} confirmText={confirmDialog?.confirmText} onConfirm={confirmDialog?.onConfirm || (() => setConfirmDialog(null))} onCancel={() => setConfirmDialog(null)} />
 
             {/* Header */}
-            {view !== 'detail' && (
-                <div className="bg-white/80 backdrop-blur-xl border-b border-slate-100/60 shrink-0 z-10 sticky top-0" style={{ paddingTop: 'var(--safe-top)' }}>
+            {view === 'travel' ? (
+                <header className={'voyage-bar voyage-album-bar' + (theme.darkMode ? ' voyage-dark' : '')} data-statusbar-tone={theme.darkMode ? 'light' : undefined}>
+                    <BackButton onClick={handleBack}/><h1>旅行相册</h1>
+                </header>
+            ) : view !== 'detail' && (
+                <div className="bg-white/80 backdrop-blur-xl border-b border-slate-100/60 shrink-0 z-10 sticky top-0" style={{ paddingTop: 'var(--chrome-top)' }}>
                     <div className="h-16 flex items-center px-4">
-                        <button onClick={handleBack} className="p-2 -ml-2 rounded-full hover:bg-black/5 active:scale-90 transition-transform">
-                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-6 h-6 text-slate-600"><path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5 8.25 12l7.5-7.5" /></svg>
-                        </button>
+                        <BackButton onClick={handleBack} className="text-slate-600" />
                         <h1 className="text-lg font-semibold text-slate-800 ml-2 tracking-tight">
                             {view === 'albums' ? '相册' : characters.find(c => c.id === activeCharId)?.name || '相册'}
                         </h1>
@@ -529,7 +543,16 @@ CRITICAL: Stay in character. If there's conversation context, your comment shoul
             )}
 
             {view === 'albums' && <div className="flex-1 overflow-y-auto min-h-0">{renderAlbums()}</div>}
-            {view === 'grid' && renderGrid()}
+            {view === 'grid' && <>
+                <button className={'voyage-album-entry' + (theme.darkMode ? ' voyage-dark' : '')} onClick={() => setTravel({})}><ImagesSquare size={21} weight="light"/>旅行相册<CaretRight size={16}/></button>
+                {renderGrid()}
+            </>}
+            {view === 'travel' && activeCharId && <VoyagePhotoAlbum darkMode={theme.darkMode} characterId={activeCharId} tripId={travel?.tripId} photoKey={travel?.photoKey}
+                onTrip={tripId => setTravel({ tripId })} onPhoto={photoKey => setTravel(current => ({ ...current, photoKey }))}
+                onJournal={(letterId, experienceId) => {
+                    appShortcutLaunch.request({ appId: AppID.Voyage, characterId: activeCharId, resourceId: letterId, entryId: experienceId });
+                    openApp(AppID.Voyage);
+                }}/>}
             {view === 'detail' && renderDetail()}
         </div>
     );

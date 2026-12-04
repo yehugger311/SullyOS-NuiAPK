@@ -3,6 +3,9 @@ import { DB } from './db';
 import { getDailyScheduleForChar } from './dailySchedule';
 import { getCurrentScheduleSlotIndex, getScheduleWallClock } from './scheduleTime';
 import { getLocalDateKey } from './localDate';
+import { activeVoyageAt, nextScheduledVoyage } from './voyage/lifeClock';
+import { projectVoyageDay, reviseVoyageStop, VoyageNeedsPlanning } from './voyage/life';
+import { wallClockToTimestamp } from './timezone';
 import { extractScheduleChangeDirectives } from './scheduleChangeParse';
 import type { ExtractedScheduleChanges, ScheduleChangeDirective } from './scheduleChangeParse';
 import { getHomeScheduleRooms, resolveHomeSchedulePlace, type HomeScheduleCharacter } from './homeSchedule';
@@ -37,6 +40,7 @@ export interface AppliedScheduleChangeResult extends ExtractedScheduleChanges {
      * 跨日、时段无落点或家园位置无效时，保留原计划。
      */
     rejectedReason?: 'cross-day' | 'no-slot' | 'home-position';
+    voyageNotice?: string;
 }
 
 type ScheduleChangeCharacter = Pick<CharacterProfile, 'customTimezoneEnabled' | 'customTimezone'> & HomeScheduleCharacter;
@@ -88,7 +92,7 @@ export const applyScheduleChanges = (
         if (slotIndex < 0 && targetMinutes != null && targetMinutes > currentMinutes) {
             slotIndex = slots.findIndex((slot) => slot.startTime === directive.startTime);
         }
-        if (slotIndex < 0) {
+        if (slotIndex < 0 || slots[slotIndex].contractSourceId) {
             rejectedCount += 1;
             continue;
         }
@@ -196,8 +200,61 @@ export const applyScheduleChangeDirectives = async (
     // 那张表，用「现在」去取。传 at 会让表内的 legacy key 兜底按**设备**时区折算日期，
     // 跨时区角色可能因此探到另一天的旧键。
     const schedule = await getDailyScheduleForChar(char);
+    if (!schedule?.voyage && directives.some(d=>d.startTime==='旅迹' && d.place==='请策划')) {
+        const next=nextScheduledVoyage(char.id,at);
+        if (next) {
+            const {requestVoyageScheduleWish}=await import('./voyage/wishes');
+            const ordinary=directives.filter(d=>d.startTime!=='旅迹' || d.place!=='请策划');
+            const result=ordinary.length ? await applyScheduleChangeDirectives(ordinary,char,at) : {schedule,changes:[],rejectedCount:0};
+            for (const directive of directives) {
+                if (directive.startTime!=='旅迹' || directive.place!=='请策划') continue;
+                try { result.voyageNotice=await requestVoyageScheduleWish(next,directive.activity,at.getTime()); }
+                catch(error) { result.rejectedCount++; result.voyageNotice=error instanceof Error ? error.message : '心愿暂未寄出。'; }
+            }
+            return result;
+        }
+    }
     if (!schedule) {
         return { schedule: null, changes: [], rejectedCount: directives.length, rejectedReason: 'no-slot' };
+    }
+    if (schedule.voyage) {
+        let letter = activeVoyageAt(char.id);
+        const changes: AppliedScheduleChange[] = [];
+        let voyageNotice: string | undefined;
+        let requested = 0;
+        const propose = async (wish:string) => {
+            try {
+                const {requestVoyageScheduleWish}=await import('./voyage/wishes');
+                voyageNotice=await requestVoyageScheduleWish(letter!,wish,at.getTime());
+                requested++;
+            } catch (error) {
+                voyageNotice=error instanceof Error ? error.message : '心愿暂未寄出，可在旅途手帐查看。';
+            }
+        };
+        for (const directive of directives) {
+            if (!letter || directive.startTime !== '旅迹') continue;
+            if (directive.place==='请策划') {
+                await propose(directive.activity);
+                continue;
+            }
+            const matches = schedule.slots.filter(slot => slot.voyageStopIndex !== undefined && slot.location === directive.place);
+            if (matches.length !== 1) continue;
+            const slot = matches[0];
+            const delay = /^延至((?:[01]\d|2[0-3]):[0-5]\d)$/u.exec(directive.activity);
+            if (!delay && directive.activity !== '跳过') continue;
+            try {
+                const next = await reviseVoyageStop(letter, slot.voyageStopIndex!, delay
+                    ? { scheduledAt: wallClockToTimestamp(schedule.date + 'T' + delay[1], schedule.voyage.timeZone) } : { skip: true });
+                changes.push({ startTime: slot.startTime, before: slot.activity, after: directive.activity + ' ' + slot.location });
+                letter = next;
+            } catch (error) {
+                if (!(error instanceof Error)) throw error;
+                if (delay && error instanceof VoyageNeedsPlanning) await propose('希望将'+schedule.date+'的「'+slot.location+'」调到'+delay[1]+'，请核对接驳和之后的安排。');
+                else voyageNotice=error.message;
+            }
+        }
+        return { schedule: (letter && projectVoyageDay(letter)) || schedule, changes, voyageNotice, rejectedCount: directives.length - changes.length - requested,
+            ...(changes.length ? {} : { rejectedReason: 'no-slot' as const }) };
     }
 
     const applied = applyScheduleChanges(schedule, directives, char, at);

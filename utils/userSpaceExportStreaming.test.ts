@@ -65,13 +65,20 @@ vi.mock('./backupArchiveWriter', async importOriginal => {
 });
 
 import { openSpaceDB } from './db';
-import { saveUserSpaces, writeSpaceLocal } from './userSpaces';
+import { readSpaceLocal, saveUserSpaces, writeSpaceLocal } from './userSpaces';
 import { commitSpaceRows, readSpaceStore } from './userSpaceData';
 import { exportUserSpaces, importUserSpaces, lastUserSpaceExport } from './userSpaceBackup';
 import { PAGE_BYTE_BUDGET } from './backupPageReader';
 import { EXPORT_TRACE_KEY, type ExportTrace } from './backupExportTrace';
 import { TASK_TRACE_KINDS } from './taskTraceReport';
 import { canMigrateLocalKey } from './independentUserRemap';
+import { VOYAGE_PHOTO_RETRY_KEY } from './voyage/journalPhotos';
+import { VOYAGE_PAIRING_KEY } from './voyage/letter';
+import { CLOUD_GEN_DONE_KEY, CLOUD_GEN_JOBS_KEY } from './cloudGen/types';
+import { RESTORE_DAMAGED_ASSETS_KEY } from './backupImportPolicy';
+import { AMSG_RESCUE_ALERT_LS_KEY } from './amsgRescueAlert';
+import { FAKE_LLM_STORAGE_KEY } from './fakeLlmSwitch';
+import { IOS_APNS_SYNCED_KEY, IOS_APNS_TOKEN_KEY } from './iosNativePush';
 
 const messages = (count: number, content = (i: number) => `第 ${i} 句`) =>
     Array.from({ length: count }, (_, i) => ({ id: i + 1, charId: 'c', role: 'user', type: 'text', timestamp: 1_700_000_000_000 + i, content: content(i) }));
@@ -169,6 +176,7 @@ it('restores a streamed archive written to disk row for row, multi-page tables, 
     };
     await commitSpaceRows(db, rows);
     const before = await snapshot(db, Object.keys(rows));
+    writeSpaceLocal('default',{[VOYAGE_PAIRING_KEY]:'paired-on-original-device'});
 
     const archive = await exportUserSpaces('full', 'current');
     // 交回的是磁盘文件的切片（WebKit 319985 的绕法），带压缩包类型。
@@ -178,9 +186,12 @@ it('restores a streamed archive written to disk row for row, multi-page tables, 
     expect(archive.size).toBe(temp.files[0].chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0));
     const zip = await JSZip.loadAsync(await archive.arrayBuffer());
     expect((await manifestOf(zip)).spaces[0].stores.messages).toHaveLength(3);
+    expect((await manifestOf(zip)).spaces[0].local).not.toHaveProperty(VOYAGE_PAIRING_KEY);
+    writeSpaceLocal('default',{[VOYAGE_PAIRING_KEY]:'paired-on-receiving-device'});
 
     await commitSpaceRows(db, Object.fromEntries(Object.keys(rows).map(store => [store, []])), true);
     await importUserSpaces(zip);
+    expect(readSpaceLocal('default')[VOYAGE_PAIRING_KEY]).toBe('paired-on-receiving-device');
     expect(await snapshot(db, Object.keys(rows))).toEqual(before);
 });
 
@@ -307,7 +318,7 @@ it('leaves a readable trace behind when the export disappears midway without rea
 
 it('keeps the trace out of every space-local and shared setting in the archive, and out of migration', async () => {
     saveUserSpaces([{ id: 'default', name: '小明' }, { id: 'u_second', name: '小明二号' }]);
-    writeSpaceLocal('u_second', { chat_bg: 'blue' });
+    writeSpaceLocal('u_second', { chat_bg: 'blue', [VOYAGE_PHOTO_RETRY_KEY]:'[]', [VOYAGE_PAIRING_KEY]:'private-device-pair' });
     // 其余长任务的留痕和这份一样是本机状态：假装它们也还在，同样不能进包。
     const otherKeys = TASK_TRACE_KINDS.map(kind => kind.key).filter(key => key !== EXPORT_TRACE_KEY);
     for (const key of otherKeys) localStorage.setItem(key, '{"version":1,"step":"测试"}');
@@ -318,13 +329,46 @@ it('keeps the trace out of every space-local and shared setting in the archive, 
     expect(presentDuringExport).toBe(true);
     const manifest = await manifestOf(zip);
     expect(manifest.spaces).toHaveLength(2);
-    for (const key of [EXPORT_TRACE_KEY, ...otherKeys]) {
+    for (const key of [EXPORT_TRACE_KEY, VOYAGE_PHOTO_RETRY_KEY, VOYAGE_PAIRING_KEY, ...otherKeys]) {
         expect(Object.keys(manifest.settings)).not.toContain(key);
         for (const space of manifest.spaces) expect(Object.keys(space.local)).not.toContain(key);
     }
     const text = await (await exportUserSpaces('full', 'all')).text();
     expect(text).not.toContain('_progress_v1');
     expect(canMigrateLocalKey(EXPORT_TRACE_KEY)).toBe(false);
+    expect(canMigrateLocalKey(VOYAGE_PHOTO_RETRY_KEY)).toBe(false);
+    expect(canMigrateLocalKey(VOYAGE_PAIRING_KEY)).toBe(false);
+});
+
+it('keeps the cloud generation registry and done ledger out of the archive and out of migration', async () => {
+    saveUserSpaces([{ id: 'default', name: '小明' }, { id: 'u_second', name: '小明二号' }]);
+    writeSpaceLocal('u_second', { chat_bg: 'blue', [CLOUD_GEN_JOBS_KEY]: '[]' });
+    localStorage.setItem(CLOUD_GEN_JOBS_KEY, '[{"jobId":"j1"}]');
+    localStorage.setItem(CLOUD_GEN_DONE_KEY, '["j1"]');
+    const manifest = await manifestOf(await JSZip.loadAsync(await (await exportUserSpaces('full', 'all')).arrayBuffer()));
+    // 同一份本地设置里的普通键照常进包，说明下面的断言不是空转。
+    expect(Object.keys(manifest.spaces.find((space: any) => space.id === 'u_second').local)).toContain('chat_bg');
+    for (const key of [CLOUD_GEN_JOBS_KEY, CLOUD_GEN_DONE_KEY]) {
+        expect(Object.keys(manifest.settings)).not.toContain(key);
+        for (const space of manifest.spaces) expect(Object.keys(space.local)).not.toContain(key);
+        expect(canMigrateLocalKey(key)).toBe(false);
+    }
+});
+
+it('keeps device-state shared keys (last restore\'s damaged pictures, rescue alert, fake-LLM API backup, iOS push token) out of the shared settings', async () => {
+    saveUserSpaces([{ id: 'default', name: '小明' }, { id: 'u_second', name: '小明二号' }]);
+    // 坏图清单描述的是这台设备上一次恢复；救援警告带着这台设备的「已确认」，新设备会自己去问 Worker。
+    // iOS 推送令牌只属于这台手机，恢复到别的设备会把推送登记到一个推不到的地址。
+    // 同样是共用键的普通设置照常进包，证明共享设置确实收集过。
+    const deviceKeys = [RESTORE_DAMAGED_ASSETS_KEY, AMSG_RESCUE_ALERT_LS_KEY, FAKE_LLM_STORAGE_KEY, IOS_APNS_TOKEN_KEY, IOS_APNS_SYNCED_KEY];
+    for (const key of deviceKeys) localStorage.setItem(key, '{"version":1}');
+    localStorage.setItem('os_api_config', '{"model":"m"}');
+    const manifest = await manifestOf(await JSZip.loadAsync(await (await exportUserSpaces('full', 'all')).arrayBuffer()));
+    expect(manifest.settings.os_api_config).toBe('{"model":"m"}');
+    for (const key of deviceKeys) {
+        expect(Object.keys(manifest.settings)).not.toContain(key);
+        for (const space of manifest.spaces) expect(Object.keys(space.local)).not.toContain(key);
+    }
 });
 
 it.each([

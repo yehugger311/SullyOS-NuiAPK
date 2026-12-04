@@ -8,7 +8,7 @@
  * 小球可拖动、可长按隐藏；切到新歌时会自动再出现。
  */
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { Play, Pause, SkipForward, SkipBack, CaretDown, X } from '@phosphor-icons/react';
+import { Play, Pause, SkipForward, SkipBack, CaretDown, X, MusicNote } from '@phosphor-icons/react';
 import { useOS } from '../../context/OSContext';
 import { useMusic } from '../../context/MusicContext';
 import { AppID } from '../../types';
@@ -19,21 +19,22 @@ import {
   resolveInsets,
   resolveSafeTopInset,
 } from '../../utils/floatingBallBounds';
+// 弹窗打开时压暗、关点击的规则和快捷导航悬浮球共用
+import './NavigationBall.css';
 import TokenImg from './TokenImg';
 
-const STORAGE_KEY = 'globalMiniPlayer.bubblePos.v1';
-const HIDDEN_KEY = 'globalMiniPlayer.hidden.v1';
-const EXPANDED_BOTTOM_KEY = 'globalMiniPlayer.expandedBottom.v1';
-const DRAG_THRESHOLD = 4; // 像素：超过这个位移算拖动，不触发点击
+import { MINIPLAYER_CMD_EVENT, MUSIC_BALL_POSITION_KEY as STORAGE_KEY, MUSIC_BALL_HIDDEN_KEY as HIDDEN_KEY,
+  MUSIC_BALL_EXPANDED_KEY as EXPANDED_BOTTOM_KEY, useMusicBallEnabled, type MiniPlayerCmd } from '../../utils/musicBallSettings';
 
-// —— 对外接口：音乐 App 设置页控制悬浮球 ——
-// localStorage 总开关（'0' = 关，缺省 = 开）+ 同窗口 CustomEvent 即时通知
-// （storage 事件只在跨窗口才触发，同窗口改 localStorage 得自己吆喝一声）。
-export const MINIPLAYER_ENABLED_KEY = 'globalMiniPlayer.enabled.v1';
-export const MINIPLAYER_CMD_EVENT = 'sully-miniplayer-cmd';
-export type MiniPlayerCmd =
-  | { type: 'set-enabled'; enabled: boolean }
-  | { type: 'reset-pos' };
+const DRAG_THRESHOLD = 4;
+
+// 本地曲目没有封面（albumPic 为空），不渲染 <img>，免得露出浏览器裂图
+const CoverFallback: React.FC<{ className: string }> = ({ className }) => (
+  <div className={`${className} flex items-center justify-center bg-gradient-to-br from-violet-200 to-fuchsia-200`}>
+    <MusicNote size={16} weight="duotone" className="text-violet-500" />
+  </div>
+);
+
 
 type Pos = { x: number; y: number } | null;
 
@@ -100,9 +101,7 @@ const GlobalMiniPlayer: React.FC = () => {
   const [hidden, setHidden] = useState<boolean>(() => {
     try { return sessionStorage.getItem(HIDDEN_KEY) === '1'; } catch { return false; }
   });
-  const [enabled, setEnabled] = useState<boolean>(() => {
-    try { return localStorage.getItem(MINIPLAYER_ENABLED_KEY) !== '0'; } catch { return true; }
-  });
+  const enabled = useMusicBallEnabled();
 
   const expandedRef = useRef<HTMLDivElement | null>(null);
   const expandedDragState = useRef<{
@@ -228,22 +227,15 @@ const GlobalMiniPlayer: React.FC = () => {
       const cmd = (e as CustomEvent).detail as MiniPlayerCmd | undefined;
       if (!cmd) return;
       if (cmd.type === 'set-enabled') {
-        setEnabled(cmd.enabled);
         if (cmd.enabled) {
           // 用户明确说"我要看到球" → 顺带解除长按误触留下的隐藏态
           setHidden(false);
-          try { sessionStorage.removeItem(HIDDEN_KEY); } catch {}
         }
       } else if (cmd.type === 'reset-pos') {
         setPos(null);
         setExpandedBottom(null);
         setExpanded(false);
         setHidden(false);
-        try {
-          localStorage.removeItem(STORAGE_KEY);
-          localStorage.removeItem(EXPANDED_BOTTOM_KEY);
-          sessionStorage.removeItem(HIDDEN_KEY);
-        } catch {}
       }
     };
     window.addEventListener(MINIPLAYER_CMD_EVENT, onCmd);
@@ -384,7 +376,7 @@ const GlobalMiniPlayer: React.FC = () => {
       <div
         ref={wrapRef}
         data-floating-bubble="music"
-        className="absolute z-[55] pointer-events-none"
+        className="sully-floating-ball absolute z-[55] pointer-events-none"
         style={positional}
       >
         <button
@@ -401,12 +393,14 @@ const GlobalMiniPlayer: React.FC = () => {
           aria-label="音乐播放器（点击展开，拖动移位，长按隐藏）"
           title="点击展开 · 拖动移位 · 长按隐藏"
         >
-          <TokenImg
-            value={current.albumPic}
-            alt=""
-            draggable={false}
-            className="w-full h-full object-cover pointer-events-none"
-          />
+          {current.albumPic ? (
+            <TokenImg
+              value={current.albumPic}
+              alt=""
+              draggable={false}
+              className="w-full h-full object-cover pointer-events-none"
+            />
+          ) : <CoverFallback className="w-full h-full" />}
           {/* 播放/暂停小指示 */}
           <div
             className="absolute inset-0 flex items-center justify-center pointer-events-none"
@@ -434,7 +428,7 @@ const GlobalMiniPlayer: React.FC = () => {
   return (
     <div
       ref={expandedRef}
-      className="absolute left-3 right-3 z-[55] pointer-events-none"
+      className="sully-floating-ball absolute left-3 right-3 z-[55] pointer-events-none"
       style={{ bottom: expandedBottom != null ? expandedBottom : 12 }}
     >
       <div
@@ -461,12 +455,14 @@ const GlobalMiniPlayer: React.FC = () => {
           <div className="w-1 h-7 rounded-full" style={{ background: 'rgba(255,255,255,0.25)' }} />
         </div>
         {/* 封面 */}
-        <TokenImg
-          value={current.albumPic}
-          alt=""
-          className="w-9 h-9 rounded-lg object-cover shrink-0"
-          style={{ border: '1px solid rgba(255,255,255,0.2)' }}
-        />
+        {current.albumPic ? (
+          <TokenImg
+            value={current.albumPic}
+            alt=""
+            className="w-9 h-9 rounded-lg object-cover shrink-0"
+            style={{ border: '1px solid rgba(255,255,255,0.2)' }}
+          />
+        ) : <CoverFallback className="w-9 h-9 rounded-lg shrink-0" />}
 
         {/* 文字 */}
         <div className="flex-1 min-w-0 text-left">

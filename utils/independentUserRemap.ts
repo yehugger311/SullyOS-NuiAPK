@@ -1,18 +1,22 @@
 import { createLocalId } from './localId';
 import { collectBlobRefs } from './backupBlobs';
+import { VOYAGE_PHOTO_RETRY_KEY } from './voyage/journalPhotos';
 import { isSharedSpaceKey } from './userSpaces';
+import { VOYAGE_EDITION_PREFIX, VOYAGE_INVITE_PREFIX, VOYAGE_PAIRING_KEY, type TravelInvitation } from './voyage/letter';
+import { isCanaryDeviceStorageKey } from './releaseChannel';
+import { RECALL_RECEIPT_PREFIX } from './memoryPalace/recallReceipts';
 
 // 「迁入为新用户」改编号规则的唯一一份。整份数据一次改完的 remapIndependentUser（independentUserImport.ts）也调用这里。
 export const newImportedBlobId = () => `b_${Date.now().toString(36)}_${createLocalId().replace(/-/g, '')}`;
 
 /** Connections and pending deliveries belong to the original installation, not the copied history. */
-export const canMigrateLocalKey = (key: string) => !isSharedSpaceKey(key)
+export const canMigrateLocalKey = (key: string) => key !== VOYAGE_PAIRING_KEY && key !== VOYAGE_PHOTO_RETRY_KEY && !isSharedSpaceKey(key) && !isCanaryDeviceStorageKey(key)
     && !/location|geolocation|latitude|longitude|privacy|user_spaces_catalog|import.*progress|^sully_(?:user_spaces|active_user_space|space_)|amsg|active.?msg|push_|notification_target|pending.*(?:job|result)/i.test(key);
 
 const referenceField = (key: string) => /(?:Ids?|_ids?)$/.test(key)
-    || ['id', 'key', 'sender', 'author', 'owner', 'speaker', 'target', 'from', 'to', 'members', 'participants', 'romanticPairs', 'relatedTo', 'bubbleStyle'].includes(key);
+    || ['id', 'key', 'sender', 'author', 'owner', 'speaker', 'target', 'from', 'to', 'members', 'participants', 'romanticPairs', 'relatedTo', 'bubbleStyle', 'recordedBy'].includes(key);
 const opaque = (value: unknown) => value instanceof Blob || value instanceof Date || value instanceof ArrayBuffer || ArrayBuffer.isView(value);
-const proseFields = new Set(['name', 'title', 'description', 'systemPrompt', 'prompt', 'instructions', 'text', 'content', 'summary', 'body', 'reason', 'thought']);
+const proseFields = new Set(['name', 'title', 'description', 'systemPrompt', 'prompt', 'instructions', 'text', 'content', 'summary', 'capsuleNote', 'witnessNote', 'body', 'reason', 'thought']);
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export type IndependentUserRemap = ReturnType<typeof createIndependentUserRemap>;
@@ -65,7 +69,11 @@ export function createIndependentUserRemap(blobIds: Map<string, string>) {
             // Image messages and structured cards carry references in content; ordinary prose does not.
             const dataContent = field === 'content' && value.type && !['text', 'system', 'voice'].includes(value.type);
             const creatorSelection = ['selected', 'itemColor', 'flipped', 'activeItemFocus'].includes(key);
-            result[remapKey(field)] = walk(item, dataContent ? 'data' : creatorSelection ? 'id' : field);
+            const receiptIds = field === 'ids' && key.startsWith(RECALL_RECEIPT_PREFIX);
+            result[remapKey(field)] = walk(item, dataContent ? 'data' : creatorSelection || receiptIds ? 'id' : field);
+        }
+        if (key.split('#')[0] === 'widget:calendar' && charIds.has(value.config?.scope)) {
+            result.config.scope = charIds.get(value.config.scope);
         }
         return result;
     };
@@ -93,8 +101,51 @@ export function createIndependentUserRemap(blobIds: Map<string, string>) {
         newId: (id: string) => ids.get(id),
         /** 主库一行；返回 null 表示这行属于原来那台设备，不迁入。 */
         row(store: string, row: any): any {
+            if (store === 'assets' && typeof row.id === 'string' && row.id.startsWith(VOYAGE_EDITION_PREFIX)) {
+                const edition = JSON.parse(row.data);
+                const newOwner = charIds.get(edition.charId);
+                const key = row.id.slice(VOYAGE_EDITION_PREFIX.length).split('/');
+                if (!newOwner || key.length !== 4 || key[0] !== encodeURIComponent(edition.charId)) return null;
+                key[0] = encodeURIComponent(newOwner);
+                return { ...row, id: VOYAGE_EDITION_PREFIX + key.join('/'), data: JSON.stringify({ ...edition, charId: newOwner }) };
+            }
             if (store === 'assets' && /user_spaces_catalog|amsg|active.?msg|pending.*(?:job|result)/i.test(row.id)) return null;
             const copy = walk(row);
+            if (store === 'char_wallets' && Array.isArray(copy.accounts)) {
+                const reserves = copy.accounts.filter((account: {id:string}) => account.id.startsWith('voyage-reserve/'));
+                if (reserves.length) {
+                    let cash = copy.accounts.find((account:{type:string}) => account.type === 'cash');
+                    if (!cash) { cash = {id:'restored-travel-cash',type:'cash',name:'零钱',balance:0}; copy.accounts.push(cash); }
+                    for (const reserve of reserves) cash.balance = Math.round((cash.balance + reserve.balance) * 1000) / 1000;
+                    copy.accounts = copy.accounts.filter((account:{id:string}) => !account.id.startsWith('voyage-reserve/'));
+                }
+            }
+            if (store === 'assets' && typeof row.id === 'string' && row.id.startsWith(VOYAGE_INVITE_PREFIX)
+                && typeof copy.data === 'string') {
+                const letter: TravelInvitation = JSON.parse(copy.data);
+                if (letter.approvedPlan || letter.amendmentOrigin?.parentRequestId || letter.pendingCharacterReview || letter.planningServiceHash || letter.planningPaused || letter.planningReviewAttempt
+                    || letter.journey || letter.journeyConsent || letter.journeyUseVision || letter.sendTravelWishes || letter.journeyReviewsAmendment || letter.amendmentTransfer) {
+                    // Branch IDs belong to the signed route even if one happens to match a character ID.
+                    if (letter.approvedPlan) letter.approvedPlan = (JSON.parse(row.data) as TravelInvitation).approvedPlan;
+                    if (letter.amendmentOrigin) delete letter.amendmentOrigin.parentRequestId;
+                    // Its remote request belongs to the original character in the source space.
+                    delete letter.pendingCharacterReview;
+                    delete letter.planningServiceHash;
+                    delete letter.planningPaused;
+                    delete letter.planningReviewAttempt;
+                    delete letter.journeyReviewsAmendment;
+                    delete letter.amendmentTransfer;
+                    delete letter.journeyConsent;
+                    delete letter.sendTravelWishes;
+                    delete letter.journeyUseVision;
+                    if (letter.journey) {
+                        letter.journey.detached = true;
+                        delete letter.journey.registrationPending;
+                        if (letter.journey.status !== 'completed') letter.journey.status = 'cancelled';
+                    }
+                    copy.data = JSON.stringify(letter);
+                }
+            }
             if (store === 'characters') {
                 copy.activeMsg2Config = { ...copy.activeMsg2Config, enabled: false, instantChatEnabled: false, tasks: [] };
                 delete copy.activeMsg2Config.lastSyncedAt; delete copy.activeMsg2Config.lastError;

@@ -16,6 +16,11 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      BUNDLED_ANDROID_CHANNELS: '1'
+      VITE_NATIVE_TARGET: android
+      VITE_HIDE_BUILD_BADGE: '1'
+      VITE_AMSG_NATIVE_PUSH: 'true'
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -45,18 +50,86 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build web (dist)
+      - name: Prepare the reviewed Canary changes on this build
+        shell: bash
+        run: |
+          target="$RUNNER_TEMP/apk-canary"
+          git worktree add --detach "$target" "$GITHUB_SHA"
+          pins=native/android/channel-assets
+          if [[ -s "$pins/preview-commit" ]]; then
+            baseline=$(cat "$pins/preview-commit")
+            preview=$baseline
+            if [[ -f "$pins/preview-fix" ]]; then
+              read -r fix_base fix_commit < "$pins/preview-fix"
+              if [[ "$fix_base" == "$baseline" ]]; then preview=$fix_commit; fi
+            fi
+            [[ "$preview" =~ ^[0-9a-f]{40}$ ]]
+            git fetch --no-tags --depth=2 origin "$preview"
+            if [[ "$preview" != "$baseline" ]]; then
+              [[ "$(git rev-parse "${preview}^2")" == "$baseline" ]]
+            fi
+            if ! git -C "$target" -c user.name=build -c user.email=build@localhost cherry-pick --no-commit -m 1 "$preview"; then
+              # Regenerated from the merged sources during the build.
+              [[ "$(git -C "$target" diff --name-only --diff-filter=U)" == "worker/amsg/worker.bundle.js" ]] || exit 1
+              git -C "$target" restore --source=HEAD --staged --worktree -- worker/amsg/worker.bundle.js
+            fi
+          fi
+          echo "APK_CANARY_DIR=$target" >> "$GITHUB_ENV"
+
+      - name: Install Canary dependencies
+        run: pnpm --dir "$APK_CANARY_DIR" install --frozen-lockfile
+      - name: Type-check both packaged frontends
+        run: |
+          pnpm exec tsc --noEmit --incremental false --pretty false
+          pnpm --dir "$APK_CANARY_DIR" exec tsc --noEmit --incremental false --pretty false
+      - name: Check shared storage across both frontends
+        run: pnpm exec vitest run utils/androidChannelStorage.test.ts --minWorkers=1 --maxWorkers=1
+      - name: Check font backup compatibility
+        run: |
+          for source in "$GITHUB_WORKSPACE" "$APK_CANARY_DIR"; do
+            pnpm --dir "$source" exec vitest run utils/activityBackup.test.ts utils/fontLibrary.test.ts --minWorkers=1 --maxWorkers=2
+          done
+      - name: Check Android keyboard layout
+        run: |
+          javac -d "$RUNNER_TEMP" scripts/android/KeyboardInsets.java scripts/android/test/KeyboardInsetsTest.java
+          java -cp "$RUNNER_TEMP" com.aetheros.simulator.KeyboardInsetsTest
+          for source in "$GITHUB_WORKSPACE" "$APK_CANARY_DIR"; do
+            pnpm --dir "$source" exec vitest run utils/androidKeyboardViewport.test.ts utils/useChatViewportAnchor.test.ts utils/databaseStartup.test.ts --minWorkers=1 --maxWorkers=2
+          done
+      - name: Check Voyage launch, background amendments and diagnostics
+        run: |
+          for source in "$GITHUB_WORKSPACE" "$APK_CANARY_DIR"; do
+            pnpm --dir "$source" exec vitest run utils/voyage/launcher.test.ts worker/amsg/src/voyageRevision.test.mjs utils/networkFailureDiagnosis.test.ts --minWorkers=1 --maxWorkers=1
+          done
+      - name: Build stable web assets
         run: pnpm run build
-        env:
-          VITE_HIDE_BUILD_BADGE: '1'
-          VITE_AMSG_NATIVE_PUSH: 'true'
+      - name: Build and stage Canary web assets
+        shell: bash
+        run: |
+          RELEASE_CHANNEL=canary GITHUB_REF_NAME=apk-canary pnpm --dir "$APK_CANARY_DIR" run build
+          test ! -e dist/canary
+          mv "$APK_CANARY_DIR/dist" dist/canary
+          # Vite copies nested Git metadata from public; Android drops these before packaging.
+          find dist -type f -name .gitattributes -delete
+
+      - name: Check bundled Worker startup
+        run: |
+          for source in "$GITHUB_WORKSPACE" "$APK_CANARY_DIR"; do
+            pnpm --dir "$source" exec vitest run worker/amsg/src/bundleFreshness.test.ts --minWorkers=1 --maxWorkers=1
+          done
 
       - name: Add Android platform
         run: pnpm exec cap add android
       - name: Sync Capacitor
         run: pnpm exec cap sync android
       - name: Apply Android startup window
-        run: install -m 0644 scripts/android/MainActivity.java android/app/src/main/java/com/aetheros/simulator/MainActivity.java
+        run: |
+          install -m 0644 scripts/android/{MainActivity,KeyboardInsets}.java android/app/src/main/java/com/aetheros/simulator/
+          install -m 0644 native/android/channel-assets/main/java/com/aetheros/simulator/ChannelAssetRoutes.java android/app/src/main/java/com/aetheros/simulator/
+          install -m 0644 native/android/channel-assets/channel-assets.gradle android/app/
+          echo "apply from: 'channel-assets.gradle'" >> android/app/build.gradle
+          node scripts/sync-native-system-alarm.mjs "$GITHUB_WORKSPACE"
+          pwsh -NoProfile -File "$APK_CANARY_DIR/scripts/sync-android-microphone.ps1" -WrapperRoot "$GITHUB_WORKSPACE"
       - name: Install fixed Android debug signing key
         shell: bash
         env:
@@ -114,6 +187,9 @@ jobs:
           "$ANDROID_SDK_ROOT/build-tools/34.0.0/apksigner" verify --verbose --print-certs "$APK"
           rm -f "$UNSIGNED_COPY"
 
+
+      - name: Verify both complete frontends inside the signed APK
+        run: python3 scripts/android/verify-channel-assets.py dist android/app/build/outputs/apk/debug/app-debug.apk "$GITHUB_SHA" "$GITHUB_SHA"
 
       - name: Generate build tag
         id: date

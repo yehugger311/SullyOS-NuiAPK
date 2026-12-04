@@ -19,7 +19,7 @@ import { describeHomeScheduleRooms, type HomeScheduleRoom } from './homeSchedule
  * 还挂着每个时段缓存的小剧场（整段演出台词）和 coverImage（可能是 base64 看板图），
  * 那些渲染一个字都用不到，带上去就是白占几十上百 KB 的云端状态。
  */
-export type RenderableSchedule = Pick<DailySchedule, 'slots' | 'flowNarrative'>;
+export type RenderableSchedule = Pick<DailySchedule, 'slots' | 'flowNarrative' | 'voyage'>;
 
 export interface ScheduleInjectionOptions {
     /** ChatApp 主请求需要让角色看到今天的整张表；主动消息到点场景仍只看当前与下一条。 */
@@ -86,6 +86,14 @@ export const buildScheduleInjection = (
     options: ScheduleInjectionOptions = {},
 ): string => {
     if (!schedule || !schedule.slots || schedule.slots.length === 0) return '';
+    if (schedule.voyage) {
+        const { destination, outline, recent } = schedule.voyage;
+        return '\n### 旅途近况\n你在' + destination + '旅行。'
+            + (outline ? '今天余下的大致意向：' + outline + '。' : '余下时间可以自由活动或休息。')
+            + '\n计划到访的站点要等实际到站，不能当成回忆。旅途吃住、交通和纪念品的实际消费由旅迹记账。单聊中独立发生的本地日常消费要在 SPEND 用途前标记「日常:」，为家中另购用品要在 HOME:BUY 的房间名前标记「家中:」。'
+            + (recent ? '\n手帐中最近已经发生的事：\n' + recent : '\n手帐里还没有到站经历。')
+            + (options.includeChangeInstruction ? '\n今天尚未开始的一站可以用 [[ACTION:CHANGE_SCHEDULE | 旅迹 | 地点 | 跳过]]，在预留的弹性内可写「延至14:30」。想改日期、目的地或需要重查接驳，把你的愿望写作 [[ACTION:CHANGE_SCHEDULE | 旅迹 | 请策划 | 想调整的安排]]。用目的地当地时间。等待期间仍按原行程；只说你想怎样改，待收到策划回信并确认再说改好了。' : '') + '\n\n';
+    }
     const { current: currentSlot, next: nextSlot } = resolveScheduleSlots(schedule, now);
     const withClock = options.includeClock !== false;
     /** 报钟点时写「活动（07:00）」，不报时只留活动本身。 */

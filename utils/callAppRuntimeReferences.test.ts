@@ -51,6 +51,7 @@ describe('CallApp runtime references', () => {
     expect(source).toContain("onFinal: (t: string) => {");
     expect(source).toContain("await requestAssistantReply(modelInput, userDbId, pendingTouchesForTurn, true, userCameraSnapshotForTurn, audioBlob)");
     expect(source).toContain("{sendingBusy ? '…' : '说'}");
+    expect(source).toContain('setDraftInput(draftPrefix + t)');
     expect(source).toMatch(/const beginSelectedCall[\s\S]*?setViewMode\('in-call'\);\s+setCallStartedAt\(Date\.now\(\)\);\s+setCallState\('listening'\);/);
     expect(source).toContain('fireIdleNudge');
     expect(source).toContain('idleNudgeCountRef');
@@ -71,7 +72,7 @@ describe('CallApp runtime references', () => {
 
     expect(preferenceSource).toContain('voiceAutoPlay: true');
     expect(source).toContain('primeCallAudioFromGesture();');
-    expect(source).toContain('SILENT_CALL_AUDIO_DATA_URL');
+    expect(source).toContain('primeVoiceAudio(element);');
     expect(source).toContain('if (callPreferences.voiceAutoPlay)');
     expect(source).toContain('if (!callPreferences.voiceAutoPlay || !canSpeakVoice()) return');
     expect(source).toMatch(/if \(!callPreferences\.voiceAutoPlay\) \{\s+setCallState\('listening'\);\s+return;/);
@@ -101,7 +102,7 @@ describe('CallApp runtime references', () => {
     expect(source).toContain('data-testid={callMode === \'video\' ? \'video-call-compact-controls\' : undefined}');
     expect(source).toContain("videoCallLayout === 'stage' ? 'flex-1 min-h-0' : 'shrink-0'");
     expect(source).toContain('[data-call-video-layout="stage"] .sully-video-stage-shell { max-height: none; }');
-    expect(source).toContain('body.ios-keyboard-open [data-call-video-layout="stage"] .sully-video-stage-shell { max-height: 0; }');
+    expect(source).not.toContain('body.ios-keyboard-open [data-call-video-layout="stage"]');
     expect(source).toContain("? 'min-h-0'");
     expect(source).not.toContain('min-h-[260px]');
     expect(source).toContain('relative z-10 flex h-full min-h-0 flex-col overflow-hidden');
@@ -203,8 +204,7 @@ describe('CallApp runtime references', () => {
     expect(exportSource).toContain('collectBlobRefs(s, referencedBlobTokens)');
     expect(exportSource).toContain('await writeBlobsToZip(');
     expect(exportSource).toContain("metadata.cameraSnapshotExpired = true");
-    // #759 流式导出重写后过滤器形参从 m 改成 item，锚点跟随改名。
-    expect(exportSource).toContain("|| item.metadata?.cameraSnapshotRef || item.metadata?.cameraSnapshotExpired === true");
+    expect(exportSource).toMatch(/\|\|\s*(?:!!)?\w+\.metadata\?\.cameraSnapshotRef\b/);
     expect(exportSource).toContain("companionAvatar: c.companionAvatar");
   });
 
@@ -214,11 +214,11 @@ describe('CallApp runtime references', () => {
     const stageSource = readFileSync(path.resolve(__dirname, '../components/call/VRMVideoCallStage.tsx'), 'utf8');
 
     expect(source).toContain("const CALL_SETUP_GUIDE_KEY = 'sully-call-setup-guide-v2'");
-    expect(source).toContain("openCallSetupGuide(hasSelectedVideoVisual ? 'camera' : 'model')");
+    expect(source).toContain("openCallSetupGuide(roleCamera.view !== 'avatar' ? 'camera' : 'model')");
     expect(source).toContain('beginSelectedCall(setupCameraMode)');
     expect(source).toContain('onChooseFakeImage={() => chooseFakeUserCameraImage(false)}');
-    expect(source).toContain('const chooseStaticAvatarImage = () =>');
-    expect(source).toContain("selectedVisualSource !== 'model'");
+    expect(source).toContain('useCallAvatarSetup(selectedChar');
+    expect(source).toContain("roleCamera.view !== 'model'");
     expect(source).toContain('staticPortraitValue={staticVideoPortrait}');
     expect(guideSource).toContain('data-testid="call-setup-guide"');
     expect(guideSource).toContain("['upload', '静态图片']");
@@ -232,7 +232,7 @@ describe('CallApp runtime references', () => {
   });
 
   it('stores static companion imports as the original File in blob_assets from both entry points', () => {
-    const callSource = readFileSync(path.resolve(__dirname, '../apps/CallApp.tsx'), 'utf8');
+    const callSource = readFileSync(path.resolve(__dirname, '../components/call/useCallAvatarSetup.tsx'), 'utf8');
     const appearanceSource = readFileSync(path.resolve(__dirname, '../apps/Appearance.tsx'), 'utf8');
     const callImport = callSource.slice(
       callSource.indexOf('const chooseStaticAvatarImage = () =>'),
@@ -250,7 +250,7 @@ describe('CallApp runtime references', () => {
   });
 
   it('requires explicit acknowledgement before saving a VRM test import', () => {
-    const source = readFileSync(path.resolve(__dirname, '../apps/CallApp.tsx'), 'utf8');
+    const source = readFileSync(path.resolve(__dirname, '../components/call/useCallAvatarSetup.tsx'), 'utf8');
     const warningSource = readFileSync(path.resolve(__dirname, '../components/call/VRoidBetaWarning.tsx'), 'utf8');
 
     expect(source).toContain('setPendingVRoidImport({ file, characterId: character.id, projectFile: false })');

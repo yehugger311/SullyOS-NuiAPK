@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import ChatMessage from '../../components/chat/MessageItem';
 import type { Message, ChatTheme } from '../../types';
-import { invitationBody, invitationText } from './letter';
+import { invitationBody, invitationBodyFor, invitationText } from './letter';
 
 it('opens only the original invitation from the recipient chat, preserving ordinary replies and selection', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -32,7 +32,7 @@ it('opens only the original invitation from the recipient chat, preserving ordin
         expect(find()?.querySelector('[lang="en"]')?.textContent).toBe('Happy Birthday');
         expect(find()?.querySelector('.voyage-invite-body')?.id).toBe(find()?.getAttribute('aria-describedby'));
         find()!.click();
-        expect(open).toHaveBeenCalledWith('test-letter','test-recipient');
+        expect(open).toHaveBeenCalledWith('test-letter','test-recipient',undefined,msg.id);
         await render({ ...msg, content: msg.content.replace('[旅迹 ', '[旅迹 · ') });
         expect(find()?.textContent).toContain('请选自己想去的地方。');
         expect(find()?.textContent).not.toContain('[旅迹');
@@ -48,7 +48,10 @@ it('opens only the original invitation from the recipient chat, preserving ordin
         expect(ticket()?.querySelector('.voyage-invite-note')?.textContent).toBe(note);
         expect(ticket()?.querySelector('.voyage-invite-body > span')?.textContent).toBe(invitationBody);
         ticket()!.click();
-        expect(open).toHaveBeenLastCalledWith('gift','test-recipient');
+        expect(open).toHaveBeenLastCalledWith('gift','test-recipient',undefined,gift.id);
+        await render({ ...gift, content: invitationText('gift', note, 'offer') });
+        expect(ticket()?.querySelector('.voyage-invite-note')?.textContent).toBe(note);
+        expect(ticket()?.querySelector('.voyage-invite-body > span')?.textContent).toBe(invitationBodyFor('offer'));
         await render({ ...gift, content:'[旅迹 旅行邀请] 早期留言\n\n第二段照旧。' });
         expect(ticket()?.querySelector('.voyage-invite-body')?.textContent).toBe('早期留言\n\n第二段照旧。');
         await render({...msg,role:'assistant',content:'我想去看看。'});

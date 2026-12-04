@@ -11,11 +11,36 @@
 | Worker 成品包 | 部署仓库 `main` 分支 | 部署仓库 `canary` 分支 |
 | 谁在用 | 所有人 | 解锁调试面板后手动加入的人 |
 
-发版流程：dev 上某一版可以给志愿者试了，就把 `canary` 分支快进到那个提交（或开 PR dev→canary）。push 之后，CI 先把 Worker 包同步到部署仓库的 `canary` 分支，再部署 canary 前端。确认没问题后照常走 dev→master。合进 dev 不会自动发到 canary，不快进 `canary` 分支，线上 canary 就一直是上一次发布的构建。
+发版流程：dev 上某一版可以给志愿者试了，就把 dev 合并进 `canary` 分支。合并之前先在 `utils/canaryChangelog.ts` 里补当天的更新日志（见下文「更新日志」），并确认这批新功能的效果埋点已经按 [`analytics.md`](./analytics.md)「canary 功能的效果埋点」补齐。push 之后，CI 先把 Worker 包同步到部署仓库的 `canary` 分支，再部署 canary 前端。确认没问题后照常走 dev→master。合进 dev 不会自动发到 canary，不往 `canary` 分支推，线上 canary 就一直是上一次发布的构建。
+
+`canary` 上可能有从 master 同步过来的合并提交（见下一节），不一定还是 dev 的祖先，所以用合并；canary 本来就落后于 dev 时，这一步自动变成快进。在临时 worktree 里做，不切主工作区的分支：
 
 ```bash
-git fetch origin && git push origin origin/dev:refs/heads/canary
+git fetch origin
+git worktree add --detach ../sullyos-canary origin/canary
+git -C ../sullyos-canary merge --no-edit origin/dev
+git -C ../sullyos-canary push origin HEAD:canary
+git worktree remove ../sullyos-canary
 ```
+
+### master 改动同步到 canary
+
+有的改动不需要先在 canary 试，直接合进 master（外部 PR、热修）。`canary` 分支不会自动带上它们，canary 用户会一直缺这些修复，直到下次从 dev 发版。所以每次有改动绕过 canary 进了 master，合并后就同步一遍，只带 master 的内容，不顺带 dev 上还没准备好的改动。
+
+canary 上有 master 没有的提交，快进不成立，只能合并。冲突先在 dev 上解（dev 合 master 时会撞上同样的冲突，反正要解），再照同一种解法解 canary 那边。
+
+1. `git fetch origin`。本地 dev 有没推的提交，先 `git rebase origin/dev`。
+2. dev 合 master：`git -c rerere.enabled=true merge origin/master`。冲突两边的改动都保留，跑相关测试，提交后推 dev（dev 的 push 不触发任何部署）。
+3. canary 合 master，同样在临时 worktree 里做：
+
+   ```bash
+   git worktree add --detach ../sullyos-canary origin/canary
+   git -C ../sullyos-canary -c rerere.enabled=true merge --no-edit origin/master
+   ```
+
+   rerere 会把第 2 步记下的解法自动套上，冲突块和 dev 那边一模一样时不用再解，但仍要 `git add`。剩下的冲突照 dev 的解法手动解：只合进 master 那一半，不把 dev 独有的改动带进来（canary 比 dev 旧，同一处在两边可能不一样）。解完 `git add`、`git commit --no-edit`。
+4. `git -C ../sullyos-canary push origin HEAD:canary`，再 `git worktree remove ../sullyos-canary`。push 会触发 `deploy-canary.yml`（先同步 Worker 包，再部署前端），用 `gh run watch` 盯到成功。
+5. 核对 `git rev-list --count origin/canary..origin/master` 为 0。不用补 canary 更新日志，这些改动正式版已经有了。
 
 canary 每次发布都会给正打开着的页面弹「新版本已准备好」。网页更新只在版本号（`APP_VERSION` 的前半截）变了时才弹提示，同一版本号内的构建要等下次打开或刷新才悄悄换上；canary 构建的更新版本号拼上了构建号（`releaseUpdateVersion`，SW 清单与页面用同一个式子），每个构建都算新版本。统计标签不受影响，仍是 `v3.x-canary`。
 
@@ -27,7 +52,9 @@ canary 前端挂在 `friedsully.com/canary/`，和正式版同一个网址。浏
 
 代价写在加入确认框里：canary 的 bug 会直接碰到真数据，加入前先导出备份。canary 升级过的数据库，回到正式版也能打开（`utils/db.ts` 遇到库版本比代码新时不带版本号重开），但 canary 新加的字段正式版不认识。
 
-只在 `friedsully.com` 上提供 canary。github.io、Vercel 上的数据存在各自的网址下，去不了 `friedsully.com/canary/`，那些站点上的加入按钮置灰并说明原因。原生 App 也不提供。
+本轮时光契约和生活记录将主库从正式版 v74、上一版 canary v75 升到 v78，增加索引和跟练动作表。回到同网址的正式版仍可读写已有记录。将备份导入另一台从未升级过的设备时，含跟练动作表的包请在 canary 恢复；旧正式版会在写入前拦截它不认识的表。
+
+网页版只在 `friedsully.com` 上提供 canary。github.io、Vercel 上的数据存在各自的网址下，去不了 `friedsully.com/canary/`，那些站点上的加入按钮置灰并说明原因。双通道安卓安装包使用下面的本机入口。
 
 正式版 Service Worker 的作用域是整个站点，但它只接管自己清单里的文件和 `assets/build/` 下的哈希文件，`/canary/` 下的请求一律放行给网络。canary 构建以 `/canary/` 为部署路径，注册自己的 SW，作用域是 `/canary/`，更窄的作用域优先。两个 SW 互不接管。
 
@@ -46,7 +73,7 @@ canary 前端挂在 `friedsully.com/canary/`，和正式版同一个网址。浏
 
 入口是设置底部版本信息下方的「正式版 | canary」标签。正式版上要先连点 5 下版本号、解锁调试面板后才出现，让人数保持在少量；在 canary 里一直显示，退出不藏。切换都用 `useConfirmDialog` 二次确认。确认加入后，屏幕边缘亮起黄光、一道光从底部扫到顶部，直到页面跳走；Worker 换得再快也至少扫完一遍（1.4 秒）。系统开了减弱动态效果时只亮不扫。
 
-canary 构建不挂开发角标（分支@提交号那三行），改在右下角放一个小黄点。设置底部可以取消「右下角显示 canary 黄点」，偏好存在 localStorage 的 `sullyos_canary_dot_hidden`，只属于这台设备，不进备份。预览页 `test/fixtures/canary-channel.html`（`?glow` 看加入动画，`?arrive` 看落地动画，`?update` 看更新卡片）。
+canary 构建不挂开发角标（分支@提交号那三行），改在右下角放一个小黄点。设置底部可以取消「右下角显示 canary 黄点」，偏好存在 localStorage 的 `sullyos_canary_dot_hidden`，只属于这台设备，不进备份。预览页 `test/fixtures/canary-channel.html`（`?glow` 看加入动画，`?arrive` 看落地动画，`?update` 看更新卡片，`?changelog` 看更新日志）。
 
 ### 小金丝雀
 
@@ -71,18 +98,27 @@ canary 的版本主题色是金黄配白，只替换系统默认配色，用户�
 - **系统界面里写死的紫色系**：`index.html` 的 Tailwind 配置把 violet / indigo / purple 每一档改成先读 `--sully-system-tint-*`、读不到用原色。canary 里只在带 `sully-system-ui` 类的容器内设这组变量，换成一套金色。目前标了设置页根节点（设置里的二级弹窗渲染在里面，跟着变）、系统确认框、报错弹窗。聊天、见面等 App 自己的紫色是它们的设计，不在范围内；新加系统界面想跟着换，给根节点加 `sully-system-ui` 即可。确认框的删除（红）、警告（橙）不受影响。
 - 通道写在 `<html data-release-channel>` 上（`appEntry.tsx` 渲染前设置），以上 CSS 都按它生效。
 
-以下情况不能加入，按钮置灰并写明原因：
+网页通道的加入限制如下。双通道安卓安装包使用本机资源。
 
 | 情况 | 原因 |
 |---|---|
 | 不在 `friedsully.com` 上 | 数据在别的网址，canary 读不到 |
-| 原生 App | 只做网页版 |
+| 未内置双通道的安装包 | 缺少本机 Canary 前端 |
 | 开着主动消息 2.0，但 Worker 没有自更新能力 | Worker 换不成 canary 包，会变成新前端配旧 Worker |
 | 开着 2.0，Worker 还不认通道（`/config-check` 没有 `bundleChannel`） | 先更新 Worker；开了自动更新的 Worker 会自己跟上 |
 
 **加入时先换 Worker，再换前端**。Worker 换成 canary 包成功了，才写本地记录并跳过去；Worker 换失败就不加入。中间那一瞬间是新 Worker 配旧前端，这正是总纲「Worker 先部署」允许的方向。
 
 **退出时 Worker 降级失败也照样退出**。旧前端配新 Worker 同样是允许的方向，下次冷启动还会自动重试降级（见下文「冷启动对齐」）。
+
+### 安卓安装包内切换
+
+在设置最底部直接选「canary」或「正式版」。两个前端都随 APK 安装，切换只重新打开本机页面，可在断网时进行。两个版本沿用同一应用签名、`https://localhost`、用户空间、IndexedDB 和推送注册；旅迹配对与后台服务继续使用原配置。新组件只在支持它们的通道显示，建议体验前留一份完整备份。新版 Canary 随下一个 APK 交付。
+
+APK 从当前正式版提交构建两次，分别使用正式版和 Canary 的通道标记。Fork 主库升至 v79，为上游 v78 存档补齐 Fork 的表和索引。没有独立预览时，两个通道使用同一份源码。存在已验证的独立预览时，第二次构建叠加 `native/android/channel-assets/preview-commit` 指定的双亲合并相对第一父提交的差异。更新上游预览前，核对最新 fork 和上游 Canary，验证同一份数据能在两个通道读写。仅修正 APK 已收录的预览功能时，可在同目录的 `preview-fix` 记录「原指针 SHA 修正合并 SHA」。修正合并的第二父提交必须是原指针。上游将预览合入正式版后，删去这两个指针即可随正式版一起构建。
+两个通道的诊断都记录本次打包提交，用通道名区分前端。主动消息 Worker 成品由各自通道的源码重新生成。`CANARY_BREAKING_BACKUP` 启用时不可共享存档。构建逐文件核对签名 APK 中的内容、去重索引和两个入口。
+
+WebView 使用 `/canary/index.html`。每次进入只计数一次，数据库可读且页面挂载稳定后清零。连续两次未完成启动，下次打开自动退回。启动恢复页也可直接选「回到正式版」。
 
 ### 打不开时自动退回
 
@@ -96,6 +132,17 @@ iOS 主屏幕 PWA 没有地址栏，canary 如果白屏，用户连设置都进�
 
 推送订阅挂在 Service Worker 注册上，两个前端各有一份。切换通道后到达的那一边，如果开着 2.0 且已授权通知，会调用一次 `registerPushSubscription()`，把自己的订阅登记到 Worker 上，否则主动消息会推到另一边的 SW。
 
+### 更新日志
+
+canary 更新得勤、每次改动小，不做正式版那种整页更新说明，只在更新后第一次打开时弹一个小卡片，按天列出没看过的条目。
+
+- **内容手写**，在 `utils/canaryChangelog.ts` 的 `CANARY_CHANGELOG` 里。每次把 dev 发到 `canary` 之前，在最上面补当天的条目，同一天发几次就往当天追加。写给志愿者看：这次能试什么、修了什么，一条一句，不写提交信息原文。忘了写就不弹，不影响发布。
+- **按条目认已读**。每条以「日期 + 原文」为准，关掉卡片时把日志里现有的条目全部记进 localStorage 的 `sullyos_canary_changelog_seen`（设备状态，不进备份）。改了某条的措辞会被当成新条目再弹一次；删掉的旧条目从记录里一起消失，记录不会越攒越大。
+- **刚加入那次不弹**，把现有条目直接记成看过：那次启动有小金丝雀落地动画，而且加入不是一次更新，之前的条目对新人没意义。
+- **排在启动提醒最后**：正式版的更新公告、活动弹窗、「该备份啦」都处理完才轮到它，桌面上的邀请卡片给它让路。正式版公告里点了「立刻体验」跳走、剩下几条没看完时，这次启动不弹，下次再弹。
+- 读不出存储时不弹，免得每次开机都弹。
+- 预览：`test/fixtures/canary-channel.html?changelog`（示例条目，不写已读）。
+
 ## Worker
 
 ### Worker 自己记住通道
@@ -104,6 +151,8 @@ Worker 的诊断表 `worker_diagnostics` 里存一条 `bundle_channel`（`stable
 
 - `stable`：`https://raw.githubusercontent.com/Tosd0/sullyos-workers/main/amsg/worker.bundle.js`
 - `canary`：同一仓库的 `canary` 分支
+
+cron 检查的间隔也按这条定：正式版 6 小时，canary 30 分钟。canary 分支推得勤，志愿者不开 App 时也能在半小时内换上新代码；内容指纹没变就不上传，查得勤只是多拉几次包。间隔不能低于 5 分钟：GitHub raw 的 CDN 缓存 5 分钟，查得太密可能刚换上新包又取回旧包。
 
 配了 `AMSG_BUNDLE_URL` 的 Worker（自己维护成品包的人）照旧从那里拉，通道不起作用，请求切换通道会被拒绝（`CUSTOM_BUNDLE_URL`），以免以为加入了 canary 实际没换包。
 
@@ -129,6 +178,8 @@ Worker 的诊断表 `worker_diagnostics` 里存一条 `bundle_channel`（`stable
 
 ### 成品包同步
 
+金丝雀静态页的豆包语音通过 `wss://proxy.friedsully.com/doubao/asr` 转发。发布任务在前端上线前部署这条单独的 Worker Route，使用与主代理相同的豆包处理函数，只接管该路径。CI 通过真实 WebSocket 发送空凭据，确认收到配置错误后才继续。测试不发送录音。其他 Sully-N 路由由原脚本提供。
+
 `sync-workers-repo.yml` 可以被别的 workflow 调用，参数是目标分支。master push 照旧同步到部署仓库 `main`；`deploy-canary.yml` 先调用它同步到部署仓库的 `canary` 分支，成功后才部署 canary 前端，保持「Worker 先于前端」。用 Sync fork 的人只同步 `main`，不受影响。
 
 GitHub raw 的 CDN 缓存 5 分钟，前端构建和上传本身要几分钟，通常来得及。如果前端先到、Worker 拿到的还是旧 canary 包，下一次检查会再对齐。
@@ -153,6 +204,6 @@ canary 用独立的静态站 Worker，不和正式站一起部署：canary 部�
 
 ## 联动
 
-- **使用统计**：canary 构建的统计标签是 `v3.x-canary`（`utils/analytics.ts` 的 `analyticsTag`），所有事件、快照和性能数据都能按通道切开，不额外占快照属性；事件「加入 canary」「退出 canary」「canary 自动退回」。见 [`analytics.md`](./analytics.md)。
-- **备份**：通道选择和启动计数是这台设备的设置，不进备份；Worker 的通道在云端诊断表里，也不进备份。
+- **使用统计**：canary 构建的统计标签是 `v3.x-canary`（`utils/analytics.ts` 的 `analyticsTag`），所有事件、快照和性能数据都能按通道切开，不额外占快照属性；事件「加入 canary」「退出 canary」「canary 自动退回」。进 canary 的新功能要配哪些效果埋点、canary 的数据怎么看，见 [`analytics.md`](./analytics.md)「canary 功能的效果埋点」。
+- **备份**：通道选择、启动计数、黄点显隐和更新日志已读都是这台设备的设置，不进备份、恢复时也不改写本机通道；Worker 的通道在云端诊断表里，也不进备份。备份包头记录导出时的 `releaseChannel`：正式版导入 canary 备份时，在写库前弹窗提示可能存在尚未合入正式版的新字段，确认后放行；若某次 canary 含有正式版无法安全读取的同表破坏性数据改动，可在 canary 分支将 `utils/backupImportPolicy.ts` 的 `CANARY_BREAKING_BACKUP` 设为 `true`（导出包带 `canaryOnly: true`），正式版会在写第一行数据库前直接拒绝导入。
 - **Sully-11 手册**：「设置」一区有加入、退出、打不开时怎么办的说明。
