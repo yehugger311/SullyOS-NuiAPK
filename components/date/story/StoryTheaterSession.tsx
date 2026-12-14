@@ -78,6 +78,15 @@ import {
     buildStoryContinueInstruction,
     MEETING_CONTINUE_DISPLAY_TEXT,
 } from '../../../utils/meetingContinue';
+import {
+    buildStoryTimeJumpText,
+    formatStoryDualClock,
+    isStoryRealTime,
+    storyTimeJumpTimestamp,
+    toDatetimeLocalValue,
+} from '../../../utils/storyTimeJump';
+import { markAmsgStateDirty, startAmsgChatPresence, stopAmsgChatPresence } from '../../../utils/amsgStateSync';
+import { hasActiveAiTask } from '../../../utils/amsg2Tasks';
 
 interface Props {
     entry: StoryTheaterEntry;
@@ -280,7 +289,7 @@ export const StoryOutput: React.FC<{ content: string; onChoose?: (text: string) 
 };
 
 const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, onEdit, onOpenVectorMemory, onOpenArchives, onEntryChange }) => {
-    const { characters, userProfile, apiConfig, memoryPalaceConfig, remoteVectorConfig, updateCharacter, addToast } = useOS();
+    const { characters, userProfile, groups, realtimeConfig, apiConfig, memoryPalaceConfig, remoteVectorConfig, updateCharacter, addToast } = useOS();
     const threadId = storyTheaterThreadId(entry.id);
     const actors = useMemo(() => characters.filter(char => entry.characterIds.includes(char.id)), [characters, entry.characterIds]);
     const memoryActors = useMemo(() => {
@@ -313,6 +322,32 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
     const [showAffinityInput, setShowAffinityInput] = useState(false);
     const [affinityDrafts, setAffinityDrafts] = useState<Record<string, AffinityDraft>>({});
     const [selectedAffinityActorId, setSelectedAffinityActorId] = useState('');
+    // 剧情时间模式：以角色设置里的「线下时间感知（约会）」开关为准（默认开=跟随真实收时刻），
+    // 剧情条目上的字段只作为可选的单剧情覆盖。关掉开关后可在下方手动跳到任意日期时刻。
+    const primaryActor = actors[0];
+    const realTime = entry.storyRealTimeEnabled !== undefined
+        ? isStoryRealTime(entry)
+        : primaryActor?.dateTimeAwarenessEnabled !== false;
+    const [timeJumpDraft, setTimeJumpDraft] = useState(() => toDatetimeLocalValue(entry.storyManualTimeAt || Date.now()));
+    const [timeJumpPending, setTimeJumpPending] = useState(false);
+    const dualClock = useMemo(() => {
+        const ts = realTime ? Date.now() : (entry.storyManualTimeAt || Date.now());
+        return formatStoryDualClock(ts, Intl.DateTimeFormat().resolvedOptions().timeZone, primaryActor);
+    }, [realTime, entry.storyManualTimeAt, primaryActor]);
+    // 剧情（线下见面）期间静默主动消息：复用陪伴分支同一套 scene:'date' presence 租约。
+    // worker 到点看到新鲜的 date 租约会把普通主动消息作废（不当面弹），退出剧情即停租约。
+    // 只给开了主动消息且有活跃任务的角色续，其余角色零开销；worker 逻辑完全不用改。
+    const presenceActorIds = useMemo(
+        () => actors.filter(actor => actor.activeMsg2Config?.enabled && hasActiveAiTask(actor.activeMsg2Config)).map(actor => actor.id),
+        [actors],
+    );
+    const presenceKey = presenceActorIds.join('|');
+    useEffect(() => {
+        if (!presenceKey) return;
+        const ids = presenceKey.split('|');
+        for (const id of ids) startAmsgChatPresence(id, null, 'date');
+        return () => { for (const id of ids) stopAmsgChatPresence(id, 'date'); };
+    }, [presenceKey]);
     const [messagePage, setMessagePage] = useState(0);
     const [expandedArchivedIds, setExpandedArchivedIds] = useState<Set<number>>(() => new Set());
     const [exporting, setExporting] = useState(false);
@@ -793,7 +828,21 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             const isContinueTurn = isReroll
                 ? previousUser?.metadata?.theaterContinue === true
                 : continueRequested || (retry && latest?.metadata?.theaterContinue === true);
-            const modelText = isContinueTurn ? buildStoryContinueInstruction(promptIdentityName) : text;
+            let modelText = isContinueTurn ? buildStoryContinueInstruction(promptIdentityName) : text;
+            // 手动跳时：把用户选定的时刻写成明确的本轮时间推进，剧情预设原生要求优先执行它，
+            // 模型会据此改写 <scene_header><time>，界面场景头随之显示用户选的时间。
+            if (timeJumpPending && !realTime && !isReroll) {
+                const jumpAt = storyTimeJumpTimestamp(timeJumpDraft);
+                if (Number.isFinite(jumpAt) && jumpAt > 0) {
+                    modelText = `${modelText}\n\n${buildStoryTimeJumpText({ localWallClock: timeJumpDraft, timestamp: jumpAt }, Intl.DateTimeFormat().resolvedOptions().timeZone, primaryActor)}`.trim();
+                }
+            } else if (realTime && !isContinueTurn && !isReroll && !assistantOpening) {
+                // 真实时间模式：把「用户这一轮发出的真实时刻」写成锚点，模型据此写 scene_header，
+                // 于是 25 分发就显示 25 分、36 分发就显示 36 分，且与角色时区各自对齐。
+                const nowAt = Date.now();
+                const deviceTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+                modelText = `${modelText}\n\n${buildStoryTimeJumpText({ localWallClock: toDatetimeLocalValue(nowAt), timestamp: nowAt }, deviceTz, primaryActor)}`.trim();
+            }
             const draftAffinityInputs = affinityEnabled ? actors.map(actor => {
                 const draft = affinityDrafts[actor.id] || EMPTY_AFFINITY_DRAFT;
                 return normalizeAffinityInput({ ...draft, characterId: actor.id, characterName: actor.name }, actor);
@@ -923,7 +972,20 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             if (!isContinueTurn) setInput('');
             setAffinityDrafts({});
             setShowAffinityInput(false);
+            if (timeJumpPending && !realTime && !isReroll) {
+                const jumpAt = storyTimeJumpTimestamp(timeJumpDraft);
+                if (Number.isFinite(jumpAt) && jumpAt > 0) {
+                    await onEntryChange({ ...promptEntry, storyManualTimeAt: jumpAt, updatedAt: Date.now() });
+                    setTimeJumpPending(false);
+                }
+            }
             await loadMessages();
+            // 剧情副本已写进角色历史镜像：把参与角色打脏，让主动消息 fire_pack 重传时带上
+            // 刚过的这段剧情。这样过完剧情不用回线上再发一句，角色 generating 主动消息时也知道。
+            // 未开主动消息 / 无活跃任务的角色，markAmsgStateDirty 内部直接忽略，零开销。
+            for (const actor of memoryActors) {
+                markAmsgStateDirty({ char: actor, userProfile, groups, realtimeConfig });
+            }
             if (entry.writesToCharacterMemory) void applyActorMemoryPipeline();
             else void archiveIfNeeded();
         } catch (error: any) {
@@ -943,7 +1005,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             setSending(false);
             setRerollingId(null);
         }
-    }, [canStart, actors, addToast, affinityDrafts, affinityEnabled, applyActorMemoryPipeline, archiveIfNeeded, buildActorContexts, buildMaskMemoryContext, callCompletion, effectivePreset, entry, independentRecall, input, loadMessages, mask, promptIdentityName, saveCentralAndMirrors, selectedBooks, threadId]);
+    }, [canStart, actors, addToast, affinityDrafts, affinityEnabled, applyActorMemoryPipeline, archiveIfNeeded, buildActorContexts, buildMaskMemoryContext, callCompletion, effectivePreset, entry, groups, independentRecall, input, loadMessages, mask, memoryActors, promptIdentityName, primaryActor, realTime, realtimeConfig, saveCentralAndMirrors, selectedBooks, threadId, timeJumpDraft, timeJumpPending, userProfile, onEntryChange]);
 
     const archivedCount = messages.filter(message => mirrorArchived(message, entry)).length;
     const confirmReroll = useCallback(async (target: Message) => {
@@ -1074,6 +1136,23 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                         </div>}
                     </div>}
                 </div>}
+                <div className='meeting-story-note mb-2 overflow-hidden rounded-2xl border border-violet-200 bg-violet-50/60' data-story-time-jump=''>
+                    <div className='w-full px-3 py-2.5 flex items-center gap-2'>
+                        <Clock size={15} className='text-violet-500' />
+                        <span className='min-w-0 flex-1'>
+                            <strong className='meeting-story-label block text-[10px] text-violet-800'>剧情时间 · {realTime ? '跟随现实时间' : '手动跳转'}</strong>
+                            <span className='meeting-story-meta block mt-0.5 text-[9px] text-violet-500'>你的时间 {dualClock.user}{dualClock.char && dualClock.charTz ? ` · ${primaryActor?.name || '角色'}当地（${dualClock.charTz}）${dualClock.char}` : ''}</span>
+                        </span>
+                        <span className='meeting-story-meta text-[9px] font-bold text-violet-500'>{realTime ? '现实' : '架空'}</span>
+                    </div>
+                    {!realTime && <div className='px-3 pb-3 border-t border-violet-200/70'>
+                        <div className='pt-3 flex items-center gap-2'>
+                            <input aria-label='跳转到的日期时间' type='datetime-local' disabled={sending} value={timeJumpDraft} onChange={event => { setTimeJumpDraft(event.target.value); setTimeJumpPending(true); }} className='min-w-0 flex-1 px-2 py-2 rounded-xl bg-white border border-violet-200 text-xs outline-none' />
+                            <button type='button' disabled={sending || !timeJumpDraft} onClick={() => setTimeJumpPending(true)} className='shrink-0 px-3 py-2 rounded-xl bg-violet-600 text-white text-[10px] font-bold disabled:opacity-40'>设定</button>
+                        </div>
+                        <div className='mt-2 text-[9px] leading-4 text-violet-500'>{timeJumpPending ? '已设定：下一次推进时把本剧场时间跳到该时刻，随后照常续写。' : '选好日期时间后点「设定」，下一次推进即跳转。时间按你手机的时区填写，角色那边会换算成当地时刻显示。'}</div>
+                    </div>}
+                </div>
                 <div className='meeting-story-composer flex items-end gap-2 p-2 rounded-2xl bg-white border border-slate-200 shadow-sm'>
                     <button type='button' onClick={() => void send(undefined, true)} disabled={sessionBusy || !canStart} className='self-end h-11 shrink-0 px-3 rounded-xl border border-violet-200 bg-violet-50 text-violet-700 text-xs font-bold active:scale-95 transition-transform disabled:opacity-30' title='本轮不主动行动，让剧情按当前预设继续' aria-label='继续当前剧情'>继续</button>
                     <textarea value={input} onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void send(); } }} disabled={sessionBusy} rows={2} placeholder={pendingRetryInput ? '留空并点击推进，可继续上次中断' : canWriteOpening ? '也可以先写一句；留空推进则由故事开场' : '写下动作、对白、时间跳转，或你希望故事发生的事……'} className='meeting-story-input min-w-0 min-h-12 max-h-36 flex-1 px-2 py-2 bg-transparent text-sm leading-6 resize-none outline-none disabled:opacity-50' />

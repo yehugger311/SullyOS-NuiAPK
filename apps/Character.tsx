@@ -1813,7 +1813,7 @@ ${isInitialGeneration ? `
                                    <div className="flex items-center justify-between gap-3">
                                        <div className="min-w-0">
                                            <p className="text-xs font-bold text-slate-700">线下时间感知（约会）</p>
-                                           <p className="text-[10px] text-slate-400 mt-0.5 leading-relaxed">默认开。见面时剧情会跟着现实时间走。关掉后剧情脱离现实时间线，更适合纯架空。</p>
+                                           <p className="text-[10px] text-slate-400 mt-0.5 leading-relaxed">默认开。剧情时间跟随现实收发时刻（几点发就显示几点），并同时显示角色当地时刻。关掉后剧情脱离现实时间线，可在剧情底部「剧情时间」卡片里手动跳转任意日期时间，更适合纯架空。</p>
                                        </div>
                                        <Switch
                                            aria-label="线下时间感知（约会）"

@@ -2692,6 +2692,10 @@ export interface StoryTheaterEntry {
     writesToCharacterMemory: boolean;
     /** 每位演员各自的剧情时间锚点（datetime-local 字符串），允许跨时区/跨世界线。 */
     characterMemoryDates: Record<string, string>;
+    /** 剧情时间模式：默认 true=跟随真实收发时间；显式 false=由用户手动跳转时间。 */
+    storyRealTimeEnabled?: boolean;
+    /** 手动跳时模式下，用户最近选定的时刻（时间戳）。真实时间模式下忽略。 */
+    storyManualTimeAt?: number;
     /** 虚构剧场的记忆输入开关；真实陪伴固定为 true。 */
     carryCharacterMemory: boolean;
     /** 携带记忆时，每位演员附带的最近原文条数，默认 100。 */
