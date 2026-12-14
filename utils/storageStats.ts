@@ -122,6 +122,9 @@ export const STORAGE_CATEGORY_LABELS = {
     room: '小小窝',
     roomPacks: '小屋资源包',
     bank: '存钱罐',
+    wallet: '钱包',
+    smartHome: '栖居',
+    jobHunt: '上岸计划',
     lifeRecord: '生活记录',
     social: 'Spark',
     friendFeed: '哔哔',
@@ -131,6 +134,7 @@ export const STORAGE_CATEGORY_LABELS = {
     hotNews: '热点',
     user: '档案',
     help: '使用帮助',
+    customApps: '自定义 App',
     favorites: '收藏',
     ttsCache: '角色语音缓存',
     fonts: '导入的字体',
@@ -188,6 +192,15 @@ const STORE_CATEGORY: Record<string, StorageCategoryKey> = {
     trackers: 'handbook',
     tracker_entries: 'handbook',
     tasks: 'schedule',
+    tasks_v2: 'schedule',
+    char_wallets: 'wallet',
+    wallet_transactions: 'wallet',
+    char_homes: 'smartHome',
+    job_sessions: 'jobHunt',
+    job_notes: 'jobHunt',
+    job_positions: 'jobHunt',
+    job_resumes: 'jobHunt',
+    job_profile: 'jobHunt',
     anniversaries: 'schedule',
     courses: 'study',
     quizzes: 'study',
@@ -225,6 +238,9 @@ const STORE_CATEGORY: Record<string, StorageCategoryKey> = {
     vr_presets: 'vrWorld',
     vr_letters: 'vrWorld',
     vr_settings: 'vrWorld',
+    // 用户装的第三方 App 合计一行，逐个 App 的占用在应用管理里看
+    custom_apps: 'customApps',
+    custom_app_data: 'customApps',
 };
 
 /** 图片和模型混住的那张表，二进制部分要按 MIME 二次分流。 */
@@ -241,6 +257,7 @@ export function categoryOfStore(storeName: string): StorageCategoryKey {
  */
 const ASSET_KEY_CATEGORY: [prefix: string, category: StorageCategoryKey][] = [
     ['voice_msg_', 'chat'],
+    ['usage_stats_', 'chat'],           // 使用统计的分段缓存，从聊天记录算出来，聊得多的人能到几百 KB
     ['tts_', 'ttsCache'],
     ['acestep_', 'songwriting'],
     ['mmmusic_', 'songwriting'],

@@ -1,4 +1,6 @@
+import {voyageEvents} from '../../utils/voyage/events';
 import ContractCardMessage from './ContractCardMessage';
+import { MessageReplyQuote } from './MessageReplyQuote';
 import { renderContent } from './renderChatText';
 import { ChatLocationPin } from './ChatLocationPin';
 import { SullyHelpCard } from './SullyHelpCard';
@@ -2422,6 +2424,18 @@ const MessageItem = React.memo(({
         return commonLayout(<SullyHelpCard onOpen={onOpenSullyHelp} />);
     }
 
+    const travelEvent=m.type==='text' && m.role==='assistant' && m.metadata?.voyageEvent;
+    if (travelEvent && Object.prototype.hasOwnProperty.call(voyageEvents,travelEvent.kind) &&
+        typeof travelEvent.letterId==='string' && onOpenVoyageInvitation) {
+        const label=voyageEvents[travelEvent.kind as keyof typeof voyageEvents];
+        return commonLayout(<button type="button" className="sully-chat-card-face voyage-share" disabled={selectionMode}
+            onClick={()=>onOpenVoyageInvitation(travelEvent.letterId,m.charId,travelEvent.experienceId,m.id)}>
+            <span className="voyage-share-paper">
+                <span className="voyage-share-head"><strong>{label}</strong><span className="voyage-share-stamp">旅迹</span></span>
+                <span className="voyage-share-words">{m.content}</span>
+                <span className="voyage-share-foot">翻开手帐</span>
+            </span></button>,'voyage-share-slot');
+    }
     const reviewCard = m.type === 'text' ? readVoyageReviewCard(m.metadata?.voyageReviewCard) : undefined;
     if (reviewCard) {
         return commonLayout(<VoyageReceipt kind={reviewCard.kind} name={charName} text={m.content} disabled={selectionMode}
@@ -3965,7 +3979,7 @@ const MessageItem = React.memo(({
     // 语音文字（转文字面板 / 语音条预览）显示前：先洗 MiniMax 标记，再洗鱼声情绪 cue，
     // 两家服务商的演出标记都不会漏给用户看。
     // 旧数据里口播文本可能混着整块字幕（字幕曾写进语音标签里），字幕另有一行显示，这里剥掉。
-    const cleanVoiceText = (t?: string | null) => stripFishCuesForDisplay(cleanVoiceMarkupForDisplay((t ?? '').replace(/<字幕>[\s\S]*?<\/字幕>/g, '')));
+    const cleanVoiceText = (t?: string | null) => stripFishCuesForDisplay(cleanVoiceMarkupForDisplay((t ?? '').replace(/<字幕>[\s\S]*?<\/字幕>/g, '')), { englishDirections: true });
 
     // 引用快照原样存着 %%BILINGUAL%% 等原始标记（双语消息），预览前先清洗。
     // 历史快照里还可能原样躺着图片令牌 / data: / 图床 URL（用户侧引用图片消息时曾直接落库），
@@ -4062,10 +4076,7 @@ const MessageItem = React.memo(({
 
             {/* Layer 3: Reply/Quote Block */}
             {m.replyTo && (
-                <div className="relative z-10 mb-1 text-[10px] bg-black/5 p-1.5 rounded-md border-l-2 border-current opacity-60 flex flex-col gap-0.5 max-w-full overflow-hidden">
-                    <span className="font-bold opacity-90 truncate">{m.replyTo.name}</span>
-                    <span className="truncate italic">"{replyPreview.length > 10 ? replyPreview.slice(0, 10) + '...' : replyPreview}"</span>
-                </div>
+                <MessageReplyQuote name={m.replyTo.name} text={replyPreview.length > 10 ? replyPreview.slice(0, 10) + '...' : replyPreview} />
             )}
 
             {/* Layer 4: Text Content — shown when there's visible text after stripping voice tags */}
@@ -4306,6 +4317,7 @@ const MessageItem = React.memo(({
     return prev.msg.id === next.msg.id &&
            prev.msg.role === next.msg.role &&
            prev.msg.content === next.msg.content &&
+           prev.msg.metadata?.voyageEvent === next.msg.metadata?.voyageEvent &&
            prev.msg.metadata?.voyageShare === next.msg.metadata?.voyageShare &&
            prev.msg.metadata?.voyageReviewCard === next.msg.metadata?.voyageReviewCard &&
            prev.msg.metadata?.voyageInvitationDecision === next.msg.metadata?.voyageInvitationDecision &&

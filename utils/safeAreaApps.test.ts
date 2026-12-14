@@ -15,7 +15,7 @@ const SELF_HANDLED: AppID[] = [
     AppID.Call, AppID.VoiceDesigner, AppID.Guidebook, AppID.LifeSim, AppID.MemoryPalace,
     AppID.Handbook, AppID.QQBridge, AppID.HotNews, AppID.WorldHome, AppID.CharCreatorDev,
     AppID.SpecialMoments, AppID.FriendFeed, AppID.LifeRecord, AppID.Memo, AppID.Wallet, AppID.SmartHome, AppID.JobHunt,
-    AppID.Voyage,
+    AppID.Voyage, AppID.CustomApp, AppID.AppManager,
 ];
 
 describe('shellHandlesSafeArea', () => {
@@ -38,7 +38,7 @@ describe('shellHandlesSafeArea', () => {
         expect(writerSource).toContain("style={{ paddingTop: 'var(--chrome-top)' }}");
     });
     it('旅迹自己为顶部操作栏和底部内容预留安全区', () => {
-        const css = readFileSync(path.resolve(__dirname, '../apps/voyage.css'), 'utf8');
+        const css = ['../apps/voyage.css','../components/voyage/paperPalette.css'].map(file=>readFileSync(path.resolve(__dirname,file),'utf8')).join('\n');
         expect(css).toMatch(/\.voyage-bar\s*\{[^}]*--chrome-top/);
         expect(css).toMatch(/\.voyage-body\s*\{[^}]*--safe-bottom/);
     });

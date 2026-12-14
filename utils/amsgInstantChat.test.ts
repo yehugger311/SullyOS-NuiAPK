@@ -603,7 +603,11 @@ describe('即时对话的图片按哈希外置', () => {
     const outcome = send(messages, signal).then((value) => ({ value }), (error) => ({ error }));
     let done = false;
     void outcome.then(() => { done = true; });
-    for (let i = 0; i < 400 && !done; i += 1) await vi.advanceTimersByTimeAsync(1000);
+    // 图片哈希和压缩在真实事件循环中完成，退避才由假时钟控制。
+    await vi.waitFor(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(done).toBe(true);
+    }, { interval: 5, timeout: 5000 });
     return outcome as Promise<{ value?: unknown; error?: any }>;
   };
 
@@ -638,8 +642,7 @@ describe('即时对话的图片按哈希外置', () => {
     const controller = new AbortController();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const outcome = send(messages, controller.signal).then(() => null, (error) => error);
-    for (let i = 0; i < 50 && uploads.length === 0; i += 1) await vi.advanceTimersByTimeAsync(0);
-    expect(uploads).toHaveLength(1);
+    await vi.waitFor(() => expect(uploads).toHaveLength(1), { interval: 5 });
     controller.abort();
     const error = await outcome;
     expect(error?.name).toBe('AbortError');

@@ -3,11 +3,15 @@ import {IDBFactory} from 'fake-indexeddb';
 
 afterEach(()=>vi.unstubAllGlobals());
 
-async function seedLegacy(factory:IDBFactory,version:number){
+async function seedLegacy(factory:IDBFactory,version:number,upstream=false){
  await new Promise<void>((resolve,reject)=>{
   const req=factory.open('AetherOS_Data',version);
   req.onupgradeneeded=()=>{
-   const messages=req.result.createObjectStore('messages',{keyPath:'id',autoIncrement:true});
+   if(version===79){
+                if(upstream) req.result.createObjectStore('custom_app_data',{keyPath:['appId','key']}).put({appId:'app',key:'k',value:'保留扩展数据'});
+                else req.result.createObjectStore('char_wallets',{keyPath:'charId'}).put({charId:'c',balance:75});
+            }
+            const messages=req.result.createObjectStore('messages',{keyPath:'id',autoIncrement:true});
    messages.createIndex('charId','charId');
    messages.createIndex('timestamp','timestamp');
    if(version===72)messages.createIndex('charId_deliveryId',['charId','metadata.deliveryId']);
@@ -24,14 +28,23 @@ async function seedLegacy(factory:IDBFactory,version:number){
  });
 }
 
-it.each([72,73,74,75,77,78])('upgrades v%s without losing records and installs both branches of message indexes',async version=>{
+it.each([...([72,73,74,75,77,78,79].map(version=>({version,upstream:false}))),{version:79,upstream:true}])('upgrades v$version upstream=$upstream without losing records and installs both branches of message indexes',async ({version,upstream})=>{
  vi.resetModules();
  const factory=new IDBFactory();vi.stubGlobal('indexedDB',factory);
- await seedLegacy(factory,version);
+ await seedLegacy(factory,version,upstream);
  const {openDB,DB}=await import('./db');const db=await openDB();
  try {
-  expect(db.version).toBe(79);
-  expect(Array.from(db.objectStoreNames)).toEqual(expect.arrayContaining(['workout_routines','tasks_v2','char_wallets','wallet_transactions']));
+  expect(db.version).toBe(80);
+        if(version===79){
+            const name=upstream?'custom_app_data':'char_wallets';
+            const record=await new Promise((resolve,reject)=>{
+                const request=db.transaction(name).objectStore(name).get(upstream?['app','k']:'c');
+                request.onsuccess=()=>resolve(request.result);
+                request.onerror=()=>reject(request.error);
+            });
+            expect(record).toMatchObject(upstream?{value:'保留扩展数据'}:{balance:75});
+        }
+  expect(Array.from(db.objectStoreNames)).toEqual(expect.arrayContaining(['workout_routines','tasks_v2','char_wallets','wallet_transactions','custom_apps','custom_app_data']));
   const names=Array.from(db.transaction('messages').objectStore('messages').indexNames);
   expect(names).toEqual(expect.arrayContaining(['charId_source','charId_homeTurn','charId_deliveryId']));
   expect((await DB.getMessagesByCharId('c',true)).map(m=>m.content)).toEqual(['保留原来的聊天','保留原来的家园']);
@@ -97,7 +110,7 @@ it('rolls back an interrupted v72 home-index upgrade, preserves the archive and 
  expect(databaseOpenDiagnostic()).not.toContain('upgrade-committed');
  const retried=await openDB();
  try {
-  expect(retried.version).toBe(79);
+  expect(retried.version).toBe(80);
   expect((await DB.getAllCharacters())[0].name).toBe('旧角色');
   expect(await DB.getAsset('old-wallpaper')).toBe('原图片');
   expect((await DB.getMessagesByCharId('c',true)).map(row=>row.id)).toEqual([1,2]);
@@ -120,4 +133,24 @@ it('rejects invalid diary dates and stale period corrections without changing ot
   expect(changes.filter(c=>c.status==='fulfilled')).toHaveLength(1);
   expect((await DB.getAllLifeRecords()).map(r=>r.id).sort()).toEqual(['a','ignored','water']);
  } finally { (await openDB()).close(); }
+});
+
+it('预留旅费阻止覆盖，重新生成只清空对应钱包的流水',async()=>{
+ vi.resetModules();
+ vi.stubGlobal('indexedDB',new IDBFactory());
+ const {openDB,DB}=await import('./db');
+ const db=await openDB();
+ const profile={charId:'a',currency:'CNY',accounts:[]} as unknown as import('../types').CharWalletProfile;
+ try {
+  const seed=db.transaction(['char_wallets','wallet_transactions'],'readwrite');
+  seed.objectStore('char_wallets').put({...profile,accounts:[{id:'voyage-reserve/1'}]});
+  for(const id of ['a','b']) seed.objectStore('wallet_transactions').put({id,charId:id,timestamp:1});
+  await expect(DB.replaceGeneratedWallet(profile,true)).rejects.toThrow(/预留/);
+  expect(await DB.getWalletTransactions('a')).toHaveLength(1);
+  await DB.saveWalletProfile(profile);
+  await DB.replaceGeneratedWallet({...profile,currency:'USD'},true);
+  expect((await DB.getWalletProfile('a'))?.currency).toBe('CNY');
+  expect(await DB.getWalletTransactions('a')).toHaveLength(0);
+  expect(await DB.getWalletTransactions('b')).toHaveLength(1);
+ } finally {db.close();}
 });

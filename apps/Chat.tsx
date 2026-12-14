@@ -1,3 +1,5 @@
+import { activePlan } from '../utils/jobPlans';
+import { isJobMaterial } from '../utils/jobInbox';
 import ChatRecordManager from '../components/chat/ChatRecordManager';
 import { buildChatRerollPrompt } from '../utils/chatRerollPrompt';
 import { findAppLock, readAppLocks } from '../utils/appLock';
@@ -43,7 +45,7 @@ import { buildChatFineTuneCss, mergeChatFineTune } from '../utils/chatFineTuneCs
 import TokenImg from '../components/os/TokenImg';
 import { isScheduleFeatureOn, isScheduleGeneratingFor, requestDailySchedule, SCHEDULE_LANDED_EVENT, subscribeScheduleGenerating, type ScheduleLandedEventDetail } from '../utils/scheduleGenerator';
 import { CONTRACT_APPOINTMENTS_CHANGED } from '../utils/contractAppointments';
-import { getDailyScheduleForChar } from '../utils/dailySchedule';
+import { editDailyScheduleSlot, getDailyScheduleForChar } from '../utils/dailySchedule';
 import { getVoyageDailySchedule } from '../utils/voyage/life';
 import { INVITATIONS_CHANGED } from '../utils/voyage/letter';
 import { useLocalDateKey } from '../hooks/useLocalDateKey';
@@ -186,6 +188,7 @@ import {
     installableToCharacterPatch,
     installableToChatTheme,
     installableToLauncherWidget,
+    installableToCustomAppPackage,
     installableToThemePatch,
     installableToWorldbooks,
     validateInstallableArtifact,
@@ -212,7 +215,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
     const { appearancePresets = [] } = useOS();
     const osAppearanceFonts = useMemo(() => appearancePresets.flatMap(preset => preset.theme.customFont?.startsWith('data:')
         ? [{ name: preset.name, source: preset.theme.customFont }] : []), [appearancePresets]);
-    const { activeApp, characters, activeCharacterId: osActiveCharacterId, setActiveCharacterId, addCharacter, updateCharacter, updateUserProfile, apiConfig, updateApiConfig, apiPresets, availableModels, addApiPreset, closeApp, openApp, customThemes, addCustomTheme, removeCustomTheme, worldbooks, addWorldbook, updateTheme, saveAppearancePreset, addToast, showError, userProfile, lastMsgTimestamp, groups, characterGroups, clearUnread, unreadMessages, realtimeConfig, memoryPalaceConfig, updateMemoryPalaceConfig, remoteVectorConfig, syncEmotionApiToAllCharacters, theme: baseOsTheme, openDateWithChar } = useOS();
+    const { activeApp, characters, activeCharacterId: osActiveCharacterId, setActiveCharacterId, addCharacter, updateCharacter, updateUserProfile, apiConfig, updateApiConfig, apiPresets, availableModels, addApiPreset, closeApp, openApp, customThemes, addCustomTheme, removeCustomTheme, worldbooks, addWorldbook, updateTheme, saveAppearancePreset, addToast, showError, userProfile, lastMsgTimestamp, groups, characterGroups, clearUnread, unreadMessages, realtimeConfig, memoryPalaceConfig, updateMemoryPalaceConfig, remoteVectorConfig, theme: baseOsTheme, openDateWithChar, openAppManagerToInstall } = useOS();
     const wardrobeCharacter = characters.find(c=>c.id===osActiveCharacterId) || characters[0];
     const [trial,setTrial] = useState<(ChatDecorationTrial & {ownerId:string}) | null>(null);
     // 装扮试用能换一个角色预览聊天；那个角色的窗口被锁着时不给预览，否则锁被绕过、未读也会被清掉。
@@ -321,6 +324,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
     const [settingsContextRangeMode, setSettingsContextRangeMode] = useState<ContextRangeMode>('manual');
     const [settingsHideSysLogs, setSettingsHideSysLogs] = useState(false);
     const [inputPreferences, setInputPreferences] = useState(loadChatInputPreferences);
+    const [settingsSearch,setSettingsSearch] = useState('');
     const [settingsInputPreferences, setSettingsInputPreferences] = useState(loadChatInputPreferences);
     const [linkCardQuestion, setLinkCardQuestion] = useState<'linkCards' | 'xhsCards' | null>(null);
     const linkCardAnswer = useRef<((convert: boolean) => void) | null>(null);
@@ -378,6 +382,17 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
     const [showApiHubModal, setShowApiHubModal] = useState(false);
     const [showChatSearch, setShowChatSearch] = useState(false);
     // 上岸计划：求职快捷面板（加号菜单第 2 页「上岸计划」）
+    const [delegatedRole, setDelegatedRole] = useState('');
+    useEffect(() => {
+        if (showPanel !== 'actions' || !char?.jobHuntEnabled || homePhone) return;
+        let live = true;
+        DB.getJobPlans().then(plans => {
+            if (!live) return;
+            const plan = activePlan(plans);
+            setDelegatedRole((plan.roles[char.id]?.enabled ?? plan.id === 'main') ? char.id : '');
+        }, () => { if (live) addToast('无法读取求职委托', 'error'); });
+        return () => { live = false; };
+    }, [showPanel, char?.id, char?.jobHuntEnabled, homePhone]);
     const [jobHuntPanelOpen, setJobHuntPanelOpen] = useState(false);
     // 点求职聚合卡 → 跳上岸计划（MessageItem 是 memo 组件，回调必须稳定）
     const handleOpenJobHunt = useCallback(() => openApp(AppID.JobHunt), [openApp]);
@@ -1466,6 +1481,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
     // 每次真正打开聊天设置时从角色持久化值重新初始化；避免用户在记忆宫殿页
     // 切换全自动模式后，隐藏着的 Chat 组件仍带着旧拉杆状态。
     useEffect(() => {
+        if (modalType === 'none') setSettingsSearch('');
         if (modalType !== 'chat-settings' || !char) return;
         setSettingsContextLimit(char.contextLimit || 500);
         setSettingsContextRangeMode(resolveContextRangeMode(char));
@@ -1791,7 +1807,8 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
             setReplyTarget(null);
         }
 
-        const savedUserMsgId = await DB.saveMessage(msgPayload, recording ? { blob: recording, originalText: text } : undefined);
+        const jobMaterial = !!char.jobHuntEnabled && !homePhone && !liveTrial && isJobMaterial(type, text);
+        const savedUserMsgId = await DB.saveMessage(msgPayload, recording ? { blob: recording, originalText: text } : undefined, jobMaterial);
 
         // 用户主动发消息 → 清零该角色的"无回应计数"（节制模式：用户回了就重新开始计数）
         if (char.id) resetNoResponseCount(char.id);
@@ -1819,7 +1836,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
         // 小红书链接 → xhs_card。主路径不依赖任何后端：小红书分享文案自带标题（【标题】）
         // 和笔记 id/token，直接解析就能建卡，让「没部署小红书 MCP」的用户也能让角色看到分享了哪篇笔记。
         // 配了 MCP 的话再抓详情补正文/封面/作者（锦上添花，抓失败也不影响基础卡）。
-        if (type === 'text' && !metadata?.userVoice) {
+        if (type === 'text' && !metadata?.userVoice && !metadata?.jobDocument) {
             let xhsCardCreated = false;
             let webpageCardCreated = false;
             const xhsFullNote = extractXhsNoteLink(text);
@@ -2264,7 +2281,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
             case 'transfer': setModalType('transfer'); break;
             case 'poke': handleSendText('[戳一戳]', 'interaction'); break;
             case 'archive': setModalType(char?.memoryPalaceEnabled ? 'archive-legacy-warning' : 'archive-settings'); break;
-            case 'settings': setModalType('chat-settings'); break;
+            case 'settings': setSettingsSearch(''); setModalType('chat-settings'); break;
             case 'chrome-css': setShowPanel('none'); setDecorationTab('library'); setModalType('chrome-css'); break;
             case 'chrome-sound': setShowPanel('none'); setDecorationTab('sound'); setModalType('chrome-css'); break;
             case 'fine-tune': setShowPanel('none'); setDecorationTab('layout'); setModalType('chrome-css'); break;
@@ -2312,11 +2329,8 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                 break;
             }
             case 'html-mode-settings': {
-                // 长按 → 跳进聊天设置 modal 的 HTML 模块板块 (顺便确保开关已打开, 不然滚下去看不见 textarea)
                 if (!char) break;
-                if (!(char as any).htmlModeEnabled) {
-                    updateCharacter(char.id, { htmlModeEnabled: true } as any);
-                }
+                setSettingsSearch('HTML');
                 setModalType('chat-settings');
                 break;
             }
@@ -2578,10 +2592,9 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
     // 日程表随 fire_pack 一起上云（角色到点按它说自己在干嘛），改完要让云端那份跟上：
     // 用户把「健身」改成「在家养病」，角色晚上还说「刚从健身房回来」就穿帮了。
     const handleScheduleEdit = async (index: number, slot: ScheduleSlot) => {
-        if (!scheduleData || scheduleData.slots[index]?.contractSourceId) return;
-        const newSlots = [...scheduleData.slots];
-        newSlots[index] = slot;
-        const updated = { ...scheduleData, slots: newSlots };
+        if (!scheduleData) return;
+        const updated = editDailyScheduleSlot(scheduleData, index, slot);
+        if (updated === scheduleData) return;
         setScheduleData(updated);
         await DB.saveDailySchedule(updated);
         markAmsgStateDirty({ char, userProfile, groups, realtimeConfig });
@@ -2883,6 +2896,11 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
         }
     };
 
+    const settingsDirty = !!char && (settingsContextLimit !== (char.contextLimit || 500)
+        || settingsContextRangeMode !== resolveContextRangeMode(char)
+        || settingsHideSysLogs !== !!char.hideSystemLogs
+        || settingsHtmlModeCustomPrompt !== (char.htmlModeCustomPrompt || '')
+        || JSON.stringify(settingsInputPreferences) !== JSON.stringify(inputPreferences));
     const saveSettings = async () => {
         const canUseAdaptiveRange = !!(char.autoArchiveEnabled || char.contextFollowsMemoryPalaceHwm);
         const nextMode: ContextRangeMode = canUseAdaptiveRange
@@ -3943,12 +3961,20 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
             return '整套界面已存入外观预设并启用';
         }
 
+        // 只是把包交给应用管理的安装页，装不装由用户在那边定；返回空串，协同那边就不提示「已完成」
+        if (artifact.kind === 'custom-app') {
+            openAppManagerToInstall(installableToCustomAppPackage(artifact));
+            return '';
+        }
+
         if (artifact.kind === 'character-card') {
             const created = await addCharacter();
             await updateCharacter(created.id, installableToCharacterPatch(artifact));
             return `角色「${String(artifact.payload.name || artifact.title)}」已创建`;
         }
 
+        // 新加的作品种类要在上面自己开分支，不能落进世界书安装
+        if (artifact.kind !== 'worldbook') throw new Error('这种作品暂时不能安装');
         const books = installableToWorldbooks(artifact).map((book, _idx, all) => ({
             ...book,
             ...(all[0]?.category ? resolveWorldbookCategoryMeta(worldbooks, all[0].category) : {}),
@@ -3963,7 +3989,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
         return target
             ? `世界书「${String(artifact.payload.category || artifact.title)}」的 ${books.length} 条内容已保存并挂载给 ${target.name}`
             : `世界书已保存到世界书库，共 ${books.length} 条`;
-    }, [addCharacter, addCustomTheme, addWorldbook, characters, osTheme, saveAppearancePreset, updateCharacter, updateTheme, worldbooks]);
+    }, [addCharacter, addCustomTheme, addWorldbook, characters, openAppManagerToInstall, osTheme, saveAppearancePreset, updateCharacter, updateTheme, worldbooks]);
 
     // hideBeforeMessageId 不在视觉层过滤：用户依旧能往上翻到旧消息，只是 LLM 拉不到。
     // 真正想从聊天记录里抹掉，应该走"删除"。
@@ -4154,7 +4180,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
     // Empty spaces are valid. Keep every hook above the empty return so adding or
     // deleting the last character does not change React's hook order.
     const mergedFineTune = useMemo(() => mergeChatFineTune(osTheme, homePhone?undefined:char?.chatFineTune), [osTheme, char?.chatFineTune,!!homePhone]);
-    const chatFineTuneCss = useMemo(() => buildChatFineTuneCss(mergedFineTune), [mergedFineTune]);
+    const chatFineTuneCss = useMemo(() => buildChatFineTuneCss({ ...mergedFineTune, chatShowTimestamp: osTheme.chatShowTimestamp }), [mergedFineTune, osTheme.chatShowTimestamp]);
     // 顶栏颜色的全部来源变了才换新令牌，ChatHeader 借它重新实测状态栏字色
     const headerToneProbeKey = useMemo(() => ({}), [osTheme, char?.chromeCustomCss, activeTheme.customCss, chatFineTuneCss, resolvedChatBackground]);
     const selectedAvatarFrameCss=useMemo(()=>avatarFrameLayer([osTheme.chatChromeCustomCss,char?.chromeCustomCss].filter(Boolean).join('\n')),[osTheme.chatChromeCustomCss,char?.chromeCustomCss]);
@@ -4252,6 +4278,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
     // 动森下强制覆盖角色自定义聊天背景，保证整机一致的彩蛋观感
     // 进入/切换的过场由 CharacterEntryTransition 覆盖层负责，根容器不再自己做淡入。
     const finalRootStyle = acnh ? acnhRootStyle : chatRootStyle;
+    const hasInlineVoice = !homePhone && !inputPreferences.voiceInMenuOnly;
     const chatAvatarSizeClass = osTheme.chatAvatarSize === 'small' ? 'w-7 h-7' : osTheme.chatAvatarSize === 'large' ? 'w-12 h-12' : 'w-9 h-9';
     const chatAvatarRadiusClass = osTheme.chatAvatarShape === 'square' ? 'rounded-sm' : osTheme.chatAvatarShape === 'rounded' ? 'rounded-xl' : 'rounded-full';
     const chatPendingAvatarClass = `${chatAvatarSizeClass} ${chatAvatarRadiusClass} object-cover`;
@@ -4264,16 +4291,15 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                 data-voyage-theme={osTheme.darkMode ? 'dark' : undefined}
                 style={finalRootStyle}
             >
-             {/* 聊天细节微调（外观 App 可视化设置生成）：排在用户自定义 CSS 之前——
-                 同为 !important 时后写的胜，手写美化代码永远可覆盖可视化设置。 */}
+             {/* 通常先应用布局，再叠加白框。手动点选的头像位置和显隐在专用 CSS 层中生效。 */}
              {chatFineTuneCss && <style>{chatFineTuneCss}</style>}
              {!homePhone && char.chatAppearance?.chatEmojiSize && char.chatFineTune?.enabled !== false && <style>{`.sully-chat-root { --sully-emoji-size: ${{small:96,medium:128,large:160}[osTheme.chatEmojiSize || 'small']}px; }`}</style>}
              {/* 白框自定义 CSS：全局默认在前、角色专属在后（后者叠加覆盖）。作用于 .sully-chat-* 各零件。
                  守护样式统一放在气泡主题 customCss 之后（见下），保证对所有用户 CSS 都能兜底。 */}
              {/* 心象卡片自定义 CSS（per-character）：作用于 .sully-psyche-* 各零件，编辑入口在个性装扮 / 聊天装扮的心象分栏 */}
              {!homePhone && resolvePsycheAppearance(osTheme, char).customCss && <style>{resolvePsycheAppearance(osTheme, char).customCss}</style>}
-             {osTheme.chatChromeCustomCss && <BlobRefStyle css={osTheme.chatChromeCustomCss}/>}
-             {!homePhone && char.chromeCustomCss && <BlobRefStyle css={char.chromeCustomCss}/>}
+             {osTheme.chatChromeCustomCss && <BlobRefStyle css={osTheme.chatChromeCustomCss} hasInlineVoice={hasInlineVoice}/>}
+             {!homePhone && char.chromeCustomCss && <BlobRefStyle css={char.chromeCustomCss} hasInlineVoice={hasInlineVoice}/>}
              {scheduleChangeNotice && (
                <ScheduleChangeNotice
                  key={scheduleChangeNotice.eventId}
@@ -4291,8 +4317,8 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                />
              )}
 
-             {activeTheme.customCss && <style>{activeTheme.customCss}</style>}
-             {!homePhone && selectedAvatarFrameCss && <BlobRefStyle css={selectedAvatarFrameCss} />}
+             {activeTheme.customCss && <BlobRefStyle css={activeTheme.customCss} hasInlineVoice={hasInlineVoice}/>}
+             {!homePhone && selectedAvatarFrameCss && <BlobRefStyle css={selectedAvatarFrameCss} hasInlineVoice={hasInlineVoice}/>}
              {/* 气泡工坊的尾巴频率依赖直接挂在气泡上的稳定类。用户 CSS 即使给
                  ::before/::after 写了 !important，中间气泡仍会按“仅组末/隐藏”设置收起尾巴。 */}
              <style>{`
@@ -4707,6 +4733,19 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
 
                 <ChatInputArea
                     compactHome={!!homePhone}
+                    actionMenu={{
+                        layout: inputPreferences.actionLayout,
+                        save: actionLayout => {
+                            const next = {...loadChatInputPreferences(), actionLayout};
+                            if (saveChatInputPreferences(next)) trackEvent('保存常用布局');
+                            else {
+                                trackEvent('保存常用布局失败');
+                                addToast('存储空间不足，布局只在本次聊天生效', 'error');
+                            }
+                            setInputPreferences(next);
+                            setSettingsInputPreferences(prev => ({...prev, actionLayout}));
+                        },
+                    }}
                     awayMessageOn={!!char?.awayMessage?.enabled}
                     input={input} setInput={handleInputChange}
                     isTyping={isTyping || instantChatPending} selectionMode={selectionMode}
@@ -4714,6 +4753,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                     onSend={handleSendCallback}
                     voiceConfig={apiConfig}
                     onToggleVoice={toggleVoicePanel}
+                    voiceInMenuOnly={inputPreferences.voiceInMenuOnly}
                     onSendVoice={sendVoice}
                     onGenerate={handleManualTrigger}
                     sendButtonGenerates={inputPreferences.sendButtonGenerates}
@@ -4758,7 +4798,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                     mcdActivated={mcdActivated}
                     luckinConfigured={luckinConfiguredFlag}
                     luckinActivated={luckinActivated}
-                    jobHuntEnabled={!!char?.jobHuntEnabled}
+                    jobHuntEnabled={delegatedRole === char?.id}
                     htmlModeEnabled={!!(char as any).htmlModeEnabled}
                     showThinkingChain={!!(char as any).showThinkingChain}
                     inputStyle={osTheme.chatInputStyle}
@@ -4932,6 +4972,13 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
 
                 onTransfer={() => { if(parseFloat(transferAmt) > 0) handleSendText(`[转账]`, 'transfer', { amount: transferAmt, note: transferNote.trim() || undefined, status: 'pending' }); setTransferNote(''); setModalType('none'); }}
                 onSaveSettings={saveSettings}
+                initialSearch={settingsSearch}
+                settingsDirty={settingsDirty}
+                openSetting={async key => {
+                    if (settingsDirty) await saveSettings();
+                    else setModalType('none');
+                    handlePanelAction(key);
+                }}
                 onOpenHistoryCleanup={() => { setModalType('none'); setShowHistoryCleanup(true); }} onArchive={handleFullArchive}
                 onCreatePrompt={createNewPrompt} onEditPrompt={editSelectedPrompt} onSavePrompt={handleSavePrompt} onDeletePrompt={handleDeletePrompt}
                 onSetHistoryStart={handleSetHistoryStart} onRestoreAdaptiveContext={restoreAdaptiveContext} onJumpToMessageInChat={handleJumpToMessageInChat} onEnterSelectionMode={handleEnterSelectionMode}
@@ -5036,14 +5083,8 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                 apiPresets={apiPresets}
                 onAddApiPreset={addApiPreset}
                 onSaveEmotion={(config) => {
-                    // EmotionSettingsPanel 已通过 updateApiConfig({ emotionApi }) 写入全局并同步全角色快照；
-                    // 此处仅维护当前角色的 enabled 状态与旧字段内联镜像，避免抹去全局 emotionApi 的 presetId。
-                    updateCharacter(char.id, {
-                        emotionConfig: {
-                            enabled: config.enabled,
-                            ...(config.api && config.api.baseUrl ? { api: config.api } : {}),
-                        },
-                    });
+                    // 情绪 API 由 EmotionSettingsPanel 写进全局设置，角色这里只存自己的开关
+                    updateCharacter(char.id, { emotionConfig: { enabled: config.enabled } });
                 }}
                 onClearBuffs={() => {
                     updateCharacter(char.id, { activeBuffs: [], buffInjection: '' });
@@ -5243,17 +5284,21 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
             {/* 上岸计划求职快捷面板 — 加号菜单第 2 页「上岸计划」 */}
             {char && (
                 <JobHuntPanelModal
+                    messages={messages}
                     isOpen={jobHuntPanelOpen}
                     onClose={() => setJobHuntPanelOpen(false)}
                     char={char}
                     onToggleJobHunt={(enabled) => {
-                        updateCharacter(char.id, { jobHuntEnabled: enabled });
+                        setDelegatedRole(enabled ? char.id : '');
+                        if (enabled && !char.jobHuntEnabled) updateCharacter(char.id, { jobHuntEnabled: true });
                         addToast(enabled ? `求职模式已开启，${char.name} 能看到你的求职工作台了` : '求职模式已关闭', enabled ? 'success' : 'info');
                     }}
                     onSendResume={(resume) => {
-                        handleSendText(`【我的简历 · ${resume.name}】（已脱敏）\n${resume.rawText}`, 'text');
+                        handleSendText(`【我的简历 ${resume.name}】\n${resume.rawText}`, 'text');
                     }}
                     onOpenApp={() => openApp(AppID.JobHunt)}
+                    onJump={handleJumpToMessageInChat}
+                    onSendMaterial={text => handleSendText(text, 'text', {jobDocument:true})}
                 />
             )}
 

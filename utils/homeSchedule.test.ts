@@ -41,9 +41,15 @@ describe('home schedule positions', () => {
         ]);
         const result = await generateDailyScheduleForChar({...char, scheduleStyle}, {name: 'U'} as UserProfile, config, true);
         expect(hasHomeSchedulePositions(result, char)).toBe(true);
+        expect(result?.slots[0]).toEqual({startTime: '00:00', activity: '自由安排', unplanned: true});
+        const moved = { ...result!.slots[0], startTime: '01:30' };
+        expect(hasHomeSchedulePositions({ ...result!, slots: [moved] }, char)).toBe(true);
+        expect(hasHomeSchedulePositions({ ...result!, slots: [{ ...moved, activity: '打扫书房' }] }, char)).toBe(false);
         expect(save).toHaveBeenCalledOnce();
         const messages=JSON.parse(fetch.mock.calls[0][1].body).messages;
         expect(messages.filter((message:{content:string})=>message.content.includes('每个 slots 项必须额外包含 homePosition'))).toHaveLength(1);
+        expect(messages.at(-1).content).toContain('"startTime": "00:00"');
+        expect(messages.at(-1).content).toContain('"preDawn"');
     });
     it('schedules before home setup and recognizes the same rooms after choosing a palette', async () => {
         const unbuilt = {...char, home3D: undefined, homeDefinition: undefined};
@@ -53,7 +59,7 @@ describe('home schedule positions', () => {
             {startTime: '14:00', activity: '散步', location: '公园', homePosition: {kind: 'away'}},
         ]);
         const result = await generateDailyScheduleForChar(unbuilt, {name: 'U'} as UserProfile, config);
-        expect(result?.slots.map(slot => homePositionLabel(slot, unbuilt))).toEqual(['书房', '外出 · 公园']);
+        expect(result?.slots.filter(s=>!s.unplanned).map(slot => homePositionLabel(slot, unbuilt))).toEqual(['书房', '外出 · 公园']);
         expect(save).toHaveBeenCalledWith(result);
         const messages = JSON.parse(fetch.mock.calls[0][1].body).messages;
         expect(messages.some((message: {content: string}) => message.content.includes('"id":"starter-study"'))).toBe(true);
@@ -63,8 +69,8 @@ describe('home schedule positions', () => {
         const {fetch, save} = mockGeneration([{startTime: '09:00', activity: '看书', location: '图书馆'}]);
         const unconfirmed = {...char, chibiStudio: {room: {state: {selected: {}}}}};
         const result = await generateDailyScheduleForChar(unconfirmed, {name: 'U'} as UserProfile, config, true);
-        expect(result?.slots[0]).toMatchObject({activity: '看书', location: '图书馆'});
-        expect(result?.slots[0]).not.toHaveProperty('homePosition');
+        expect(result?.slots[1]).toMatchObject({activity: '看书', location: '图书馆'});
+        expect(result?.slots[1]).not.toHaveProperty('homePosition');
         expect(save).toHaveBeenCalledWith(result);
         const messages = JSON.parse(fetch.mock.calls[0][1].body).messages;
         expect(messages.some((message: {content: string}) => message.content.includes('homePosition'))).toBe(false);

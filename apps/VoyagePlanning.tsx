@@ -11,7 +11,6 @@ import { fundingBrief } from '../utils/voyage/finance';
 import { allowChatReview, forgetRejectedPairing, makeConnection, pairingAddress, PlannerPairingError, plannerHash, plannerRequestId, readConnection, readPlan, readPlannerStatus, rememberConnection, requireCharacterReview, reviewPlan, submitBrief, type PlannerConnection, type PlannerRequest } from '../utils/voyage/planner';
 import type { CharacterProfile } from '../types';
 import VoyageContextFields, { useVoyageContext } from './VoyageContextFields';
-import JourneyConsent from '../components/voyage/JourneyConsent';
 
 const stateLabels = { requested: '等待策划', draft: '等你审核', returned: '已退回修改', approved: '行程已批准',
     character_review:'等角色审阅', character_later:'角色想晚些决定', superseded:'已接上其他行程', declined:'角色已婉拒行程' };
@@ -33,7 +32,6 @@ export default function VoyagePlanning({ letter, actor, reviewAs }: { letter: Tr
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const [sentForReread,setSentForReread]=useState('');
-    const [savingConsent, setSavingConsent] = useState(false);
     const pending = useRef<AbortController | null>(null);
     const cachedConnection = useRef(connection);
     const attemptedReview = useRef('');
@@ -174,17 +172,6 @@ export default function VoyagePlanning({ letter, actor, reviewAs }: { letter: Tr
             <div className="voyage-tools"><button disabled={busy} onClick={() => void run('refresh')}><ArrowsClockwise size={16}/>刷新</button>
                 <button disabled={busy} onClick={disconnect}>断开本机连接</button></div>
         </section> : connectForm}
-        {reviewAs && !letter.amendmentOrigin && <JourneyConsent name={reviewAs.actor.name} checked={!!letter.journeyConsent} disabled={busy || savingConsent} vision={!!letter.journeyUseVision} onVision={async value => {
-            setSavingConsent(true); setError('');
-            try { const { setJourneyVision } = await import('../utils/voyage/cloudJourney'); await setJourneyVision(letter,value); }
-            catch (cause) { setError(cause instanceof Error ? cause.message : '照片选择未保存，请重试。'); }
-            finally { setSavingConsent(false); }
-        }} onChange={async value => {
-            setSavingConsent(true); setError('');
-            try { const { setJourneyConsent } = await import('../utils/voyage/cloudJourney'); await setJourneyConsent(letter, value); }
-            catch (cause) { setError(cause instanceof Error ? cause.message : '授权选择未保存，请重试。'); }
-            finally { setSavingConsent(false); }
-        }}/>}
         {!request && (!connection || loaded) && <VoyageContextFields context={context} busy={busy} brief={brief}/>}
         {loaded && connection && !request && <button className="voyage-primary" disabled={busy || !context.choice} onClick={() => void run('submit')}>
             <PaperPlaneTilt size={18} aria-hidden="true"/>发给 Dot</button>}
@@ -200,11 +187,11 @@ export default function VoyagePlanning({ letter, actor, reviewAs }: { letter: Tr
             {request.reviewStage !== 'traveler_revision' && !letter.amendmentOrigin && request.reviewMode === 'device' && status?.chatReviewAvailable && ['requested','draft','returned'].includes(request.state) && <button className="voyage-link" disabled={busy} onClick={() => void run('enableChat')}>改为在 Dot 聊天中审核</button>}
             {request.characterReview && <><h3>角色的回信</h3><p className="voyage-letter-text">{request.characterReview.feedback}</p></>}
             {request.state === 'returned' && !request.characterReview && <><h3>修改意见</h3><p className="voyage-letter-text">{request.feedback}</p></>}
-            {(request.state === 'character_later' || request.state === 'character_review') && (
+            {(request.state === 'character_later' || (request.state === 'character_review' && !!error)) && (
                 sentForReread===reviewKey(request)
                     ? <span role="status">已排队，等角色读信</span>
                     : <button className="voyage-primary" disabled={busy} onClick={() => void run('characterReview')}><PaperPlaneTilt size={18} aria-hidden="true"/>
-                        {request.state === 'character_later' ? '再听听角色的想法' : '请角色看行程'}</button>)}
+                        {request.state === 'character_later' ? '再听听角色的想法' : '重试审稿'}</button>)}
         </section>}
         {request?.state === 'draft' && request.draft && <>
             <PlanPaper draft={request.draft} approved={false}/>

@@ -373,15 +373,15 @@ var init_mcpFireCore = __esm({
     };
     splitTopLevel = (s) => {
       const out = [];
-      let depth = 0, cur = "", quote = "";
+      let depth = 0, cur = "", quote2 = "";
       for (const ch of s) {
-        if (quote) {
+        if (quote2) {
           cur += ch;
-          if (ch === quote) quote = "";
+          if (ch === quote2) quote2 = "";
           continue;
         }
         if (ch === '"' || ch === "'") {
-          quote = ch;
+          quote2 = ch;
           cur += ch;
           continue;
         }
@@ -589,7 +589,7 @@ var init_mcpFireCore = __esm({
           const hint = target.fetchErrorHint || "";
           throw new Error(`MCP \u8BF7\u6C42\u5931\u8D25: ${e?.message || e}\u3002${hint}`);
         }
-        const readText2 = async () => {
+        const readText3 = async () => {
           try {
             return await resp.text();
           } catch (e) {
@@ -603,13 +603,13 @@ var init_mcpFireCore = __esm({
         const newSid = resp.headers.get("Mcp-Session-Id") || resp.headers.get("mcp-session-id");
         if (newSid) session2.sessionId = newSid;
         if (resp.status === 401 || resp.status === 403) {
-          const txt = await readText2().catch(() => "");
+          const txt = await readText3().catch(() => "");
           const summary = summarizeMcpHttpBody(txt, 120);
           throw new Error(`MCP \u9274\u6743\u5931\u8D25 (${resp.status}): Token \u53EF\u80FD\u65E0\u6548\u6216\u8FC7\u671F\u3002${summary}`);
         }
         if (resp.status === 202) return { response: null };
         if (!resp.ok) {
-          const txt = await readText2().catch(() => "");
+          const txt = await readText3().catch(() => "");
           throw new Error(`MCP HTTP ${resp.status}: ${summarizeMcpHttpBody(txt, 200)}`);
         }
         if (!expectResponse) return { response: null };
@@ -618,7 +618,7 @@ var init_mcpFireCore = __esm({
           if (ct.includes("text/event-stream")) {
             return { response: await readSseResponse(resp, body.id) };
           }
-          const text5 = await readText2();
+          const text5 = await readText3();
           return { response: parseResp(text5, ct) };
         } catch (e) {
           target.signal?.throwIfAborted();
@@ -998,6 +998,7 @@ var init_worldbookScenes = __esm({
           { id: "apps.qixi", label: "\u7279\u522B\u65F6\u5149\xB7\u4E03\u5915" },
           { id: "apps.valentine", label: "\u7279\u522B\u65F6\u5149\xB7\u60C5\u4EBA\u8282" },
           { id: "apps.whiteDay", label: "\u7279\u522B\u65F6\u5149\xB7\u767D\u8272\u60C5\u4EBA\u8282" },
+          { id: "apps.customApps", label: "\u81EA\u5B9A\u4E49 App" },
           { id: "apps.bank", label: "\u5B58\u94B1\u7F50", hidden: true },
           { id: "apps.handbook", label: "\u624B\u8D26", hidden: true }
         ]
@@ -1350,6 +1351,250 @@ var init_networkFailureDiagnosis = __esm({
   }
 });
 
+// utils/chatMessageVisibility.ts
+var isVisibleChatMessage;
+var init_chatMessageVisibility = __esm({
+  "utils/chatMessageVisibility.ts"() {
+    "use strict";
+    init_define_import_meta_env();
+    isVisibleChatMessage = (message, hideSystemLogs = false) => !message.groupId && message.type !== "secret_note" && message.metadata?.source !== "date" && message.metadata?.source !== "call" && message.metadata?.source !== "home" && message.metadata?.source !== "story_theater_memory" && !message.metadata?.proactiveHint && !(hideSystemLogs && message.role === "system" && message.type !== "score_card" && message.type !== "friend_feed_card" && !(message.metadata?.source === "companion" && message.metadata.companionKind === "video"));
+  }
+});
+
+// utils/jobPlans.ts
+function activePlan(plans) {
+  return plans.entries.find((p) => p.id === plans.active);
+}
+var initialPlans;
+var init_jobPlans = __esm({
+  "utils/jobPlans.ts"() {
+    "use strict";
+    init_define_import_meta_env();
+    initialPlans = () => ({
+      id: "plans",
+      active: "main",
+      entries: [{ id: "main", title: "\u6211\u7684\u6C42\u804C", roles: {} }]
+    });
+  }
+});
+
+// utils/jobInbox.ts
+function includeSources(db, plan, role, messages2) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(["messages", "job_profile"], "readwrite");
+    tx.onabort = () => reject(tx.error ?? new Error("\u59D4\u6258\u6216\u539F\u6D88\u606F\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6838\u5BF9"));
+    tx.oncomplete = () => resolve();
+    const store = tx.objectStore("job_profile");
+    const req = store.get("plans");
+    req.onsuccess = () => {
+      const scope = activePlan(req.result).roles[role];
+      if (req.result.active !== plan || !scope?.enabled || !scope.collect) return tx.abort();
+      for (const message of messages2) {
+        const get = tx.objectStore("messages").get(message);
+        get.onsuccess = () => {
+          const m = get.result;
+          if (!m || !canSubmit(m, role)) return tx.abort();
+          const source = { id: sourceKey(plan, message), planId: plan, role, message, received: m.timestamp, kind: m.type };
+          store.add(source);
+        };
+      }
+    };
+  });
+}
+function receiveSource(tx, msg, id, received) {
+  const store = tx.objectStore("job_profile");
+  const request2 = store.get("plans");
+  request2.onsuccess = () => {
+    const plans = request2.result;
+    if (!plans) return;
+    const scope = activePlan(plans).roles[msg.charId];
+    if (!scope?.enabled || !scope.collect) return;
+    const source = { id: sourceKey(plans.active, id), role: msg.charId, planId: plans.active, kind: msg.type, message: id, received };
+    store.add(source);
+  };
+}
+function readInbox(db, plan, role) {
+  return new Promise((resolve, reject) => {
+    const store = db.transaction("job_profile").objectStore("job_profile");
+    const prefix = "source/" + plan + "/";
+    const req = store.getAll(IDBKeyRange.bound(prefix, prefix + "\uFFFF"));
+    req.onsuccess = () => resolve(req.result.filter((s) => !role || s.role === role).sort((a, b) => b.message - a.message));
+    req.onerror = () => reject(req.error);
+  });
+}
+function fileSources(tx, ids, planId, role, position) {
+  const store = tx.objectStore("job_profile");
+  for (const id of ids) {
+    const req = store.get(sourceKey(planId, id));
+    req.onsuccess = () => {
+      const source = req.result;
+      if (!source || source.role !== role || source.skipped || source.position) return tx.abort();
+      const original = tx.objectStore("messages").get(id);
+      original.onsuccess = () => {
+        const m = original.result;
+        if (!m || m.role !== "user" || m.charId !== role || m.timestamp !== source.received || m.type !== source.kind || m.groupId) return tx.abort();
+        store.put({ ...source, position });
+      };
+    };
+  }
+}
+function assignSource(db, source, destination, skip = false) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(["job_profile", "job_positions", "messages"], "readwrite");
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error ?? new Error("\u539F\u6D88\u606F\u6216\u5C97\u4F4D\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u5237\u65B0"));
+    const store = tx.objectStore("job_profile");
+    const check = store.get("plans");
+    check.onsuccess = () => {
+      if (check.result.active !== source.planId) return tx.abort();
+      const req = store.get(source.id);
+      req.onsuccess = () => {
+        const row = req.result;
+        if (row.position !== source.position || row.skipped !== source.skipped) return tx.abort();
+        const pending = { ...row, position: void 0, skipped: skip };
+        store.put(pending);
+        if (destination) {
+          const p = tx.objectStore("job_positions").get(destination);
+          p.onsuccess = () => {
+            if (!p.result || (p.result.planId ?? "main") !== source.planId) return tx.abort();
+            fileSources(tx, [source.message], source.planId, source.role, destination);
+          };
+        }
+      };
+    };
+  });
+}
+var sourceKey, canSubmit;
+var init_jobInbox = __esm({
+  "utils/jobInbox.ts"() {
+    "use strict";
+    init_define_import_meta_env();
+    init_chatMessageVisibility();
+    init_jobPlans();
+    sourceKey = (planId, message) => "source/" + planId + "/" + message;
+    canSubmit = (msg, role) => msg.charId === role && msg.role === "user" && !msg.groupId && isVisibleChatMessage(msg) && ["text", "image", "chat_forward", "collaboration_file"].includes(msg.type);
+  }
+});
+
+// utils/jobPlanStore.ts
+function readPlans(db) {
+  const tx = db.transaction(catalog);
+  return new Promise((resolve, reject) => {
+    tx.onabort = () => reject(tx.error || new Error("\u65E0\u6CD5\u8BFB\u53D6\u6C42\u804C\u8BA1\u5212"));
+    getPlans(tx, resolve);
+  });
+}
+function changePlan(db, expected, edit) {
+  const tx = db.transaction(catalog, "readwrite");
+  return new Promise((resolve, reject) => {
+    tx.onabort = () => reject(tx.error || new Error("\u8BA1\u5212\u5DF2\u5207\u6362\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5"));
+    getPlans(tx, (plans) => {
+      if (plans.active !== expected) return tx.abort();
+      if ("create" in edit) {
+        plans.active = crypto.randomUUID();
+        plans.entries.unshift({ id: plans.active, title: edit.create.trim(), roles: {} });
+      } else if ("activate" in edit) {
+        if (!plans.entries.some((p) => p.id === edit.activate)) return tx.abort();
+        plans.active = edit.activate;
+      } else if ("rename" in edit) {
+        activePlan(plans).title = edit.rename.trim();
+      } else {
+        const roles = activePlan(plans).roles;
+        if ((roles[edit.role]?.revision ?? 0) !== (edit.access.revision ?? 0)) return tx.abort();
+        if (expected !== "main" && edit.legacyEnabled === false) {
+          const main = plans.entries.find((p) => p.id === "main");
+          main.roles[edit.role] ??= { ...edit.access, enabled: false, collect: false };
+        }
+        roles[edit.role] = { ...edit.access, revision: (roles[edit.role]?.revision ?? 0) + 1 };
+      }
+      tx.objectStore(catalog).put(plans);
+      tx.oncomplete = () => resolve(plans);
+    });
+  });
+}
+function listPlanItems(db, name, planId) {
+  const tx = db.transaction([catalog, name]);
+  return new Promise((resolve, reject) => {
+    tx.onabort = () => reject(tx.error || new Error("\u6C42\u804C\u8BB0\u5F55\u8BFB\u53D6\u5931\u8D25"));
+    getPlans(tx, (plans) => {
+      const scope = planId ?? plans.active;
+      const store = tx.objectStore(name);
+      if (name === catalog) {
+        const req = store.get(scope);
+        req.onsuccess = () => resolve(req.result ? [{ ...req.result, id: "main", planId: scope }] : []);
+      } else {
+        const rows = [];
+        const req = store.openCursor();
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (!cursor) return resolve(rows);
+          const value = cursor.value;
+          if ((value.planId ?? "main") === scope) rows.push({ ...value, planId: scope });
+          cursor.continue();
+        };
+      }
+    });
+  });
+}
+function writePlanItem(db, name, row, remove = false, accessCheck) {
+  const tx = db.transaction(accessCheck?.sources?.length ? [catalog, name, "messages"] : [catalog, name], "readwrite");
+  return new Promise((resolve, reject) => {
+    tx.onabort = () => reject(tx.error || new Error("\u8BA1\u5212\u6216\u6388\u6743\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5"));
+    tx.oncomplete = () => resolve();
+    getPlans(tx, (plans) => {
+      if (row.planId && row.planId !== plans.active) return tx.abort();
+      if (accessCheck && (activePlan(plans).roles[accessCheck.role]?.revision ?? 0) !== accessCheck.revision) return tx.abort();
+      const store = tx.objectStore(name);
+      const id = name === catalog ? plans.active : row.id;
+      const existing = store.get(id);
+      existing.onsuccess = () => {
+        if (existing.result && (existing.result.planId ?? "main") !== plans.active) return tx.abort();
+        if (accessCheck?.expectedUpdatedAt !== void 0 && existing.result?.updatedAt !== accessCheck.expectedUpdatedAt) return tx.abort();
+        if (accessCheck?.sources?.length && !activePlan(plans).roles[accessCheck.role]?.collect) return tx.abort();
+        if (accessCheck?.sources?.length) fileSources(tx, accessCheck.sources, plans.active, accessCheck.role, id);
+        if (remove) store.delete(id);
+        else store.put({ ...row, id, planId: plans.active });
+      };
+    });
+  });
+}
+var catalog, getPlans;
+var init_jobPlanStore = __esm({
+  "utils/jobPlanStore.ts"() {
+    "use strict";
+    init_define_import_meta_env();
+    init_jobInbox();
+    init_jobPlans();
+    catalog = "job_profile";
+    getPlans = (tx, read3) => {
+      const req = tx.objectStore(catalog).get("plans");
+      req.onsuccess = () => read3(req.result ?? initialPlans());
+    };
+  }
+});
+
+// utils/companionWardrobe.ts
+function saveCompanionCustomAction(character2, assetId, action) {
+  const update = (model) => {
+    if (model.assetId !== assetId || model.format !== "live2d") return model;
+    const existing = model.actions.find((item) => item.id === action.id);
+    const content = action.authoredMotion ? { authoredMotion: action.authoredMotion, parameterIds: action.authoredMotion.Curves.map((curve) => curve.Id) } : { params: action.params };
+    const saved = existing ? { ...existing, name: action.name, tags: action.tags, ...content } : { ...action, permission: "manual" };
+    return { ...model, actions: existing ? model.actions.map((item) => item.id === action.id ? saved : item) : [...model.actions, saved] };
+  };
+  if (character2.videoAvatar?.assetId === assetId && character2.videoAvatar.format === "live2d") return { videoAvatar: update(character2.videoAvatar) };
+  if (character2.videoAvatarWardrobe?.some((model) => model.assetId === assetId && model.format === "live2d")) {
+    return { videoAvatarWardrobe: character2.videoAvatarWardrobe.map(update) };
+  }
+  return {};
+}
+var init_companionWardrobe = __esm({
+  "utils/companionWardrobe.ts"() {
+    "use strict";
+    init_define_import_meta_env();
+  }
+});
+
 // scripts/worker-stubs/capacitor-core.ts
 var Capacitor;
 var init_capacitor_core = __esm({
@@ -1371,7 +1616,7 @@ var init_buildInfo = __esm({
     "use strict";
     init_define_import_meta_env();
     init_appVersion();
-    BUILD_LABEL = `${"main"}@${"5f570a968"}`;
+    BUILD_LABEL = `${"main"}@${"3ddcc5f5d"}`;
   }
 });
 
@@ -1670,7 +1915,7 @@ function findContractConflict(record6, tasks, anniversaries) {
   const booking = record6.appointment;
   return [...tasks, ...anniversaries].some((other) => {
     const second = other.appointment;
-    if (!second || !active(other) || second.charId !== booking.charId || sourceKey(record6) === sourceKey(other)) return false;
+    if (!second || !active(other) || second.charId !== booking.charId || sourceKey2(record6) === sourceKey2(other)) return false;
     if (!annual(record6)) return coincides(record6, recordDate(record6), other);
     if (!annual(other)) return coincides(other, recordDate(other), record6);
     if (!annualDatesCanMeet(recordDate(record6), recordDate(other))) return false;
@@ -1684,10 +1929,13 @@ function findContractConflict(record6, tasks, anniversaries) {
   });
 }
 function stripContractSlots(schedule2) {
-  if (!schedule2.slots.some((slot) => slot.contractSourceId)) return schedule2;
-  return { ...schedule2, slots: schedule2.slots.flatMap((slot) => slot.contractSourceId ? slot.contractReplacedSlots || [] : [slot]) };
+  const slots = schedule2.slots.some((slot) => slot.contractSourceId) ? schedule2.slots.flatMap((slot) => slot.contractSourceId ? slot.contractReplacedSlots || [] : [slot]) : schedule2.slots;
+  if (slots.some((slot, i) => i > 0 && byStartTime(slots[i - 1], slot) > 0)) {
+    return { ...schedule2, slots: [...slots].sort(byStartTime) };
+  }
+  return slots === schedule2.slots ? schedule2 : { ...schedule2, slots };
 }
-var CONTRACT_APPOINTMENTS_CHANGED, CONTRACT_CONFLICT_MESSAGE, clockPattern, clocks, recordDate, annual, active, sourceKey, occurrence, annualClockConflicts;
+var CONTRACT_APPOINTMENTS_CHANGED, CONTRACT_CONFLICT_MESSAGE, clockPattern, clocks, recordDate, annual, active, sourceKey2, occurrence, annualClockConflicts, clockOrder, byStartTime;
 var init_contractAppointments = __esm({
   "utils/contractAppointments.ts"() {
     "use strict";
@@ -1702,9 +1950,11 @@ var init_contractAppointments = __esm({
     recordDate = (record6) => "date" in record6 ? record6.date : record6.deadline?.slice(0, 10) || "";
     annual = (record6) => "kind" in record6 && record6.kind === "annual";
     active = (record6) => !!record6.appointment && !("isCompleted" in record6 && record6.isCompleted);
-    sourceKey = (record6) => ("supervisorId" in record6 ? "task:" : "anniversary:") + record6.id;
+    sourceKey2 = (record6) => ("supervisorId" in record6 ? "task:" : "anniversary:") + record6.id;
     occurrence = (record6, year) => annual(record6) ? annualAnniversaryDate(recordDate(record6), year) : recordDate(record6);
     annualClockConflicts = /* @__PURE__ */ new Map();
+    clockOrder = new Intl.Collator("en", { numeric: true });
+    byStartTime = (a, b) => clockOrder.compare(a.startTime, b.startTime);
   }
 });
 
@@ -2154,12 +2404,15 @@ var init_userSpaces = __esm({
       "sullyos_dev_fake_llm_v1",
       // 「减弱模糊」是针对这台设备性能的选择，各空间共用；index.html 的内联脚本在首屏前按原键名直接读它。
       "sullyos_reduced_blur_v1",
+      // iOS 自动备份的设置和状态：一份备份打包全部用户，设置也是这台设备的，不分空间（不进备份由 privateLocalExcluded 管）。
+      "sullyos_auto_backup_v1",
       "os_api_config",
       "os_api_presets",
       "os_available_models",
       "os_vision_available_models",
       "sullyos_endpoint_models_v1",
       "sullyos_api_preset_autobind_v1",
+      "sullyos_emotion_api_migrated_v1",
       "os_analytics",
       "os_memory_palace_config",
       "os_user_location_privacy_v1",
@@ -2355,7 +2608,71 @@ var init_backupReadSnapshot = __esm({
   }
 });
 
-// node_modules/.pnpm/@rei-standard+blob-store@0.1.0_react@18.3.1/node_modules/@rei-standard/blob-store/dist/index.mjs
+// utils/bank/cafeBackupMedia.ts
+function imageFields(record6, keys) {
+  return Object.fromEntries(keys.filter((key) => typeof record6?.[key] === "string" && /^(?:data:image\/|blobref:|https?:\/\/|\/|url\()/i.test(record6[key])).map((key) => [key, record6[key]]));
+}
+function projectImages(records, key) {
+  return (Array.isArray(records) ? records : []).flatMap((record6) => {
+    const fields = imageFields(record6, [key]);
+    return record6?.id && fields[key] ? [{ id: record6.id, ...fields }] : [];
+  });
+}
+function bankMediaRow(row) {
+  if (row.id === "dollhouse_state") {
+    const rooms = Array.isArray(row.data?.rooms) ? row.data.rooms : [];
+    return { id: row.id, data: { rooms: rooms.filter((r) => r?.id).map((room) => ({
+      id: room.id,
+      ...imageFields(room, roomImages),
+      stickers: projectImages(room.stickers, "url")
+    })) } };
+  }
+  return { id: row.id, shop: {
+    ...imageFields(row.shop, ["background"]),
+    staff: projectImages(row.shop?.staff, "avatar"),
+    guestbook: projectImages(row.shop?.guestbook, "avatar")
+  }, firedStaff: projectImages(row.firedStaff, "avatar") };
+}
+function patchImages(records, media) {
+  if (!Array.isArray(records)) return records;
+  const byId = new Map(media.map((record6) => [record6.id, record6]));
+  return records.map((record6) => ({ ...record6, ...byId.get(record6.id) }));
+}
+function restoreBankMedia(store, incoming) {
+  if (incoming.id !== "main_state" && incoming.id !== "dollhouse_state") return;
+  const media = bankMediaRow(incoming);
+  const read3 = store.get(media.id);
+  read3.onsuccess = () => {
+    const current = read3.result;
+    if (!current) return;
+    if (media.id === "dollhouse_state") {
+      if (!Array.isArray(current.data?.rooms)) return;
+      const roomsById = new Map(media.data.rooms.map((room) => [room.id, room]));
+      const rooms = current.data.rooms.map((room) => {
+        const patch = roomsById.get(room.id);
+        return patch ? { ...room, ...patch, stickers: patchImages(room.stickers, patch.stickers) } : room;
+      });
+      store.put({ ...current, data: { ...current.data, rooms } });
+      return;
+    }
+    if (!current.shop) return;
+    const avatars = [...media.firedStaff, ...media.shop.staff];
+    const shop = { ...current.shop, ...imageFields(media.shop, ["background"]) };
+    if (shop.staff) shop.staff = patchImages(shop.staff, avatars);
+    if (shop.guestbook) shop.guestbook = patchImages(shop.guestbook, media.shop.guestbook);
+    store.put({ ...current, shop, ...current.firedStaff ? { firedStaff: patchImages(current.firedStaff, avatars) } : {} });
+  };
+}
+var roomImages;
+var init_cafeBackupMedia = __esm({
+  "utils/bank/cafeBackupMedia.ts"() {
+    "use strict";
+    init_define_import_meta_env();
+    roomImages = ["wallpaperLeft", "wallpaperRight", "floorStyle", "roomTextureUrl"];
+  }
+});
+
+// node_modules/.pnpm/@rei-standard+blob-store@0.1.1_react@18.3.1/node_modules/@rei-standard/blob-store/dist/index.mjs
 function genId() {
   return `b_${Date.now().toString(36)}_${(seq++).toString(36)}_${Math.random().toString(36).slice(2, 8).padEnd(6, "0")}`;
 }
@@ -2756,7 +3073,7 @@ async function resolveDeep(store, root) {
 }
 var DEFAULT_PREFIX, ID_CHAR, ID_CHARSET, seq, DEFAULT_MIN_AGE_MS;
 var init_dist = __esm({
-  "node_modules/.pnpm/@rei-standard+blob-store@0.1.0_react@18.3.1/node_modules/@rei-standard/blob-store/dist/index.mjs"() {
+  "node_modules/.pnpm/@rei-standard+blob-store@0.1.1_react@18.3.1/node_modules/@rei-standard/blob-store/dist/index.mjs"() {
     init_define_import_meta_env();
     DEFAULT_PREFIX = "blobref:";
     ID_CHAR = /[A-Za-z0-9_]/;
@@ -3239,18 +3556,23 @@ Sully \u7CFB\u5217\u91CC\u8FD8\u6709\u51E0\u53EA\u5404\u6709\u5206\u5DE5\u7684\u
 
 // utils/sharedAssetLock.ts
 async function withSharedAssetLock(mode2, action) {
+  if (mode2 === "exclusive") {
+    for (const controller of yielders) controller.abort(new DOMException("\u6709\u72EC\u5360\u64CD\u4F5C\u8981\u6267\u884C\uFF0C\u540E\u53F0\u5907\u4EFD\u8BA9\u8DEF", "AbortError"));
+    yielders.clear();
+  }
   if (typeof navigator !== "undefined" && navigator.locks?.request) return navigator.locks.request(LOCK, { mode: mode2 }, action);
   const run = tail.then(action, action);
   tail = run.catch(() => void 0);
   return run;
 }
-var LOCK, tail, canCoordinateAssetDeletion;
+var LOCK, tail, yielders, canCoordinateAssetDeletion;
 var init_sharedAssetLock = __esm({
   "utils/sharedAssetLock.ts"() {
     "use strict";
     init_define_import_meta_env();
     LOCK = "sully-shared-asset-references-v1";
     tail = Promise.resolve();
+    yielders = /* @__PURE__ */ new Set();
     canCoordinateAssetDeletion = () => typeof window === "undefined" || typeof navigator !== "undefined" && !!navigator.locks?.request;
   }
 });
@@ -4056,6 +4378,7 @@ var init_decorationMediaBackup = __esm({
       "chatAppearance",
       "chatFineTune",
       "chatBackground",
+      "chatWhiteboxBackground",
       "chromeCustomCss",
       "chatIndependentParts",
       "chatFollowWhiteboxParts",
@@ -4098,11 +4421,18 @@ var init_appearance = __esm({
 });
 
 // utils/meetingAppearance.ts
+var MEETING_CSS_PROMPT, STORY_READING_CSS_EXAMPLE, STORY_CSS_PROMPT;
 var init_meetingAppearance = __esm({
   "utils/meetingAppearance.ts"() {
     "use strict";
     init_define_import_meta_env();
     init_scopedCss();
+    MEETING_CSS_PROMPT = `\u4E3A SullyOS \u89C1\u9762\uFF0F\u5267\u60C5\u9605\u8BFB\u754C\u9762\u5236\u4F5C CSS\u3002\u6BCF\u4E2A\u9009\u62E9\u5668\u5FC5\u987B\u4EE5 .meeting-reading \u5F00\u5934\uFF0C\u53EA\u8FD4\u56DE CSS\uFF0C\u4E0D\u8981 HTML \u6216\u811A\u672C\u3002
+\u53EF\u7528\uFF1A.meeting-reading\uFF08\u6839\uFF09\u3001.meeting-reading .meeting-reading-page\uFF08\u9605\u8BFB\u9875\uFF09\u3001.meeting-reading .meeting-prose\uFF08\u6B63\u6587\uFF09\u3001.meeting-reading .meeting-prose p\uFF08\u6BB5\u843D\uFF09\u3001.meeting-reading .meeting-user-turn\uFF08\u7528\u6237\u6BB5\u843D\uFF09\u3002
+\u6839\u8282\u70B9\u53D8\u91CF\uFF1A--meeting-paper \u80CC\u666F\u3001--meeting-ink \u6587\u5B57\u3001--meeting-font-size \u5B57\u53F7\u3001--meeting-line-height \u884C\u8DDD\u3001--meeting-letter-spacing \u5B57\u8DDD\u3002\u7528\u8FD9\u4E9B\u53D8\u91CF\u8986\u76D6\u5185\u7F6E\u9605\u8BFB\u6837\u5F0F\uFF1B\u66F4\u7EC6\u7684\u6B63\u6587\u8986\u76D6\u53EF\u4F7F\u7528 !important\u3002\u4E0D\u8981\u9690\u85CF\u6B63\u6587\u3001\u64CD\u4F5C\u6309\u94AE\u6216\u7834\u574F\u6EDA\u52A8\u3002\u9884\u89C8\u53EA\u4F7F\u7528\u793A\u4F8B\u5185\u5BB9\u3002`;
+    STORY_READING_CSS_EXAMPLE = ".meeting-reading { --meeting-paper: #fff6ed; --meeting-ink: #3e3029; --meeting-muted: #705e53; --meeting-story-bar: var(--meeting-paper); --meeting-story-card: transparent; --meeting-story-line: transparent; --meeting-story-label-size: 14px; --meeting-story-meta-size: 12px; --meeting-story-input-size: 16px; }";
+    STORY_CSS_PROMPT = MEETING_CSS_PROMPT + `
+\u5267\u60C5\u653E\u6620\u5385\u53EF\u5206\u522B\u8BBE\u7F6E .meeting-story-summary\uFF08\u89D2\u8272\u4E0E\u697C\u5C42\u6458\u8981\uFF09\u3001.meeting-story-footer\uFF08\u6574\u4E2A\u5E95\u680F\uFF09\u3001.meeting-story-note\uFF08\u5173\u7CFB\u5907\u6CE8\uFF09\u3001.meeting-story-composer\uFF08\u8F93\u5165\u680F\u5916\u6846\uFF09\u548C .meeting-story-input\uFF08\u8F93\u5165\u6587\u5B57\uFF09\u3002\u5728 .meeting-reading \u4E0A\u8BBE\u7F6E --meeting-story-bar\uFF08\u6458\u8981\u4E0E\u5E95\u680F\u5E95\u8272\uFF09\u3001--meeting-story-card\uFF08\u5907\u6CE8\u548C\u8F93\u5165\u6846\u5E95\u8272\uFF09\u3001--meeting-story-line\uFF08\u5206\u9694\u7EBF\u548C\u8FB9\u6846\u8272\uFF09\u3001--meeting-story-label-size\u3001--meeting-story-meta-size\u3001--meeting-story-input-size\u3002\u53EA\u7ED9\u5BF9\u5E94\u5BB9\u5668\u52A0\u8FB9\u6846\uFF1B\u9700\u8981\u5206\u522B\u8C03\u6574\u65F6\uFF0C\u5728\u5BF9\u5E94\u5BB9\u5668\u4E0A\u91CD\u8BBE\u53D8\u91CF\u3002\u793A\u4F8B\uFF1A${STORY_READING_CSS_EXAMPLE}`;
   }
 });
 
@@ -4766,6 +5096,7 @@ function mergePhoneGeneration(current, generation) {
       }
     }
     if (latest.note) merged.note = latest.note;
+    if (latest.identityManual) merged.identity = latest.identity;
     contacts[index2] = merged;
   }
   const ids = new Set((current?.records || []).map((record6) => record6.id));
@@ -5158,14 +5489,6 @@ var init_libraryAnnotations = __esm({
   }
 });
 
-// utils/chatMessageVisibility.ts
-var init_chatMessageVisibility = __esm({
-  "utils/chatMessageVisibility.ts"() {
-    "use strict";
-    init_define_import_meta_env();
-  }
-});
-
 // utils/storyTheaterTimeline.ts
 var TIMESTAMP_VERSION, repairs, validTime, hasReliableMessageTimestamp, invalidateStoryTimelineRepair, ensureStoryTimelineRepair;
 var init_storyTheaterTimeline = __esm({
@@ -5302,6 +5625,199 @@ var init_episodeOrder = __esm({
     "use strict";
     init_define_import_meta_env();
     init_localDate();
+  }
+});
+
+// utils/customApps/limits.ts
+var MB, CUSTOM_APP_API_VERSION, PACKAGE_MAX_BYTES, PACKAGE_CODE_MAX_BYTES, PACKAGE_ICON_MAX_BYTES, PACKAGE_MANIFEST_MAX_BYTES, STORAGE_DEFAULT_QUOTA_BYTES, STORAGE_QUOTA_MIN_BYTES, STORAGE_QUOTA_MAX_BYTES, clampCustomAppQuota, STORAGE_VALUE_MAX_BYTES, RENDER_MAX_STRING_LENGTH, MODEL_AUTO_PER_DAY_STEPS, MODEL_USER_PER_DAY_STEPS, MODEL_USER_PER_MINUTE_STEPS, MEMORY_RECALL_PER_DAY_STEPS;
+var init_limits = __esm({
+  "utils/customApps/limits.ts"() {
+    "use strict";
+    init_define_import_meta_env();
+    MB = 1024 * 1024;
+    CUSTOM_APP_API_VERSION = 1;
+    PACKAGE_MAX_BYTES = 20 * MB;
+    PACKAGE_CODE_MAX_BYTES = 20 * MB;
+    PACKAGE_ICON_MAX_BYTES = 1 * MB;
+    PACKAGE_MANIFEST_MAX_BYTES = 64 * 1024;
+    STORAGE_DEFAULT_QUOTA_BYTES = 20 * MB;
+    STORAGE_QUOTA_MIN_BYTES = 1 * MB;
+    STORAGE_QUOTA_MAX_BYTES = 200 * MB;
+    clampCustomAppQuota = (bytes) => Math.round(Math.min(STORAGE_QUOTA_MAX_BYTES, Math.max(STORAGE_QUOTA_MIN_BYTES, Number.isFinite(bytes) ? bytes : STORAGE_DEFAULT_QUOTA_BYTES)));
+    STORAGE_VALUE_MAX_BYTES = 4 * MB;
+    RENDER_MAX_STRING_LENGTH = 8 * MB;
+    MODEL_AUTO_PER_DAY_STEPS = [0, 10, 25, 50, 100, 200];
+    MODEL_USER_PER_DAY_STEPS = [50, 150, 300, 1e3];
+    MODEL_USER_PER_MINUTE_STEPS = [5, 10, 20, 30];
+    MEMORY_RECALL_PER_DAY_STEPS = [200, 1e3, 3e3, 1e4];
+  }
+});
+
+// utils/customApps/types.ts
+var CUSTOM_APP_PERMISSIONS;
+var init_types = __esm({
+  "utils/customApps/types.ts"() {
+    "use strict";
+    init_define_import_meta_env();
+    CUSTOM_APP_PERMISSIONS = ["characters", "user.profile", "chat.read", "memory.recall", "model"];
+  }
+});
+
+// utils/customApps/manifest.ts
+function readText2(value, label, min, max, singleLine) {
+  if (typeof value !== "string") throw new ManifestError(`${label}\u8981\u5199\u6210\u6587\u5B57`);
+  const text5 = value.trim();
+  const length = charCount(text5);
+  if (length < min || length > max) throw new ManifestError(min > 0 ? `${label}\u8981\u586B ${min}\u2013${max} \u4E2A\u5B57` : `${label}\u6700\u591A ${max} \u4E2A\u5B57`);
+  if (singleLine && LAYOUT_BREAKING_CHARS.test(text5)) throw new ManifestError(`${label}\u91CC\u4E0D\u80FD\u6709\u6362\u884C\u6216\u63A7\u5236\u5B57\u7B26`);
+  return text5;
+}
+function readPermissions(value) {
+  if (value === void 0) return [];
+  if (!Array.isArray(value)) throw new ManifestError("\u6743\u9650\uFF08permissions\uFF09\u8981\u5199\u6210\u5217\u8868");
+  const permissions = /* @__PURE__ */ new Set();
+  for (const item of value) {
+    if (!CUSTOM_APP_PERMISSIONS.includes(item)) throw new ManifestError(`\u6743\u9650\uFF08permissions\uFF09\u91CC\u6709\u4E0D\u8BA4\u8BC6\u7684\u4E00\u9879\uFF1A${quote(item)}`);
+    permissions.add(item);
+  }
+  return [...permissions];
+}
+function readRequiredPermissions(value, permissions) {
+  if (value === void 0) return [];
+  if (!Array.isArray(value)) throw new ManifestError("\u5FC5\u9700\u7684\u6743\u9650\uFF08requiredPermissions\uFF09\u8981\u5199\u6210\u5217\u8868");
+  const required = /* @__PURE__ */ new Set();
+  for (const item of value) {
+    if (!permissions.includes(item)) throw new ManifestError(`\u5FC5\u9700\u7684\u6743\u9650\uFF08requiredPermissions\uFF09\u91CC\u7684\u6BCF\u4E00\u9879\u90FD\u8981\u5148\u5199\u8FDB permissions\uFF1A${quote(item)}`);
+    if (item === "model") throw new ManifestError("\u8C03\u6A21\u578B\uFF08model\uFF09\u4E0D\u80FD\u6807\u6210\u5FC5\u9700\u7684\u6743\u9650");
+    required.add(item);
+  }
+  if ((required.has("chat.read") || required.has("memory.recall")) && !permissions.includes("characters")) {
+    throw new ManifestError("\u628A\u8BFB\u804A\u5929\uFF08chat.read\uFF09\u6216\u53EC\u56DE\u8BB0\u5FC6\uFF08memory.recall\uFF09\u6807\u6210\u5FC5\u9700\uFF0C\u5C31\u8981\u540C\u65F6\u7533\u8BF7\u6311\u89D2\u8272\uFF08characters\uFF09\u6743\u9650");
+  }
+  return [...required];
+}
+function readModelPurposes(value) {
+  if (value === void 0) return [];
+  if (!Array.isArray(value)) throw new ManifestError("\u8C03\u6A21\u578B\u7684\u7528\u9014\uFF08modelPurposes\uFF09\u8981\u5199\u6210\u5217\u8868");
+  if (value.length > MAX_MODEL_PURPOSES) throw new ManifestError(`\u8C03\u6A21\u578B\u7684\u7528\u9014\uFF08modelPurposes\uFF09\u6700\u591A\u767B\u8BB0 ${MAX_MODEL_PURPOSES} \u6761`);
+  const seenIds = /* @__PURE__ */ new Set();
+  return value.map((item, index2) => {
+    const at = `\u7B2C ${index2 + 1} \u6761\u8C03\u6A21\u578B\u7684\u7528\u9014`;
+    if (typeof item !== "object" || item === null || Array.isArray(item)) throw new ManifestError(`${at}\u8981\u5199\u6210 { id, label, trigger } \u7684\u5F62\u5F0F`);
+    const { id, label, trigger } = item;
+    if (typeof id !== "string" || !PURPOSE_ID_PATTERN.test(id)) throw new ManifestError(`${at}\u7684 id \u53EA\u80FD\u7528 1\u201332 \u4F4D\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u548C\u6A2A\u7EBF`);
+    if (seenIds.has(id)) throw new ManifestError(`\u8C03\u6A21\u578B\u7684\u7528\u9014 id\u300C${id}\u300D\u91CD\u590D\u4E86`);
+    seenIds.add(id);
+    if (trigger !== "user" && trigger !== "auto") throw new ManifestError(`${at}\u7684 trigger \u53EA\u80FD\u586B user \u6216 auto`);
+    return { id, label: readText2(label, `${at}\u7684\u8BF4\u660E\uFF08label\uFF09`, 1, 40, true), trigger };
+  });
+}
+function buildManifest(raw2) {
+  if (typeof raw2 !== "object" || raw2 === null || Array.isArray(raw2)) throw new ManifestError("manifest.json \u7684\u5185\u5BB9\u8981\u662F\u4E00\u4E2A\u5BF9\u8C61");
+  const source = raw2;
+  if (typeof source.id !== "string" || !ID_PATTERN.test(source.id)) {
+    throw new ManifestError("\u5305\u7684\u6807\u8BC6\uFF08id\uFF09\u53EA\u80FD\u7528 3\u201364 \u4F4D\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u70B9\u548C\u6A2A\u7EBF\uFF0C\u5E76\u4EE5\u5B57\u6BCD\u6216\u6570\u5B57\u5F00\u5934");
+  }
+  const name = readText2(source.name, "\u540D\u5B57\uFF08name\uFF09", 1, 30, true);
+  const version = readText2(source.version, "\u7248\u672C\uFF08version\uFF09", 1, 20, true);
+  const author = readText2(source.author, "\u4F5C\u8005\uFF08author\uFF09", 1, 40, true);
+  const description = source.description === void 0 ? "" : readText2(source.description, "\u7B80\u4ECB\uFF08description\uFF09", 0, 300, false);
+  const { api } = source;
+  if (typeof api !== "number" || !Number.isInteger(api) || api < 1) throw new ManifestError("\u63A5\u53E3\u7248\u672C\uFF08api\uFF09\u8981\u586B\u4E0D\u5C0F\u4E8E 1 \u7684\u6574\u6570");
+  if (api > CUSTOM_APP_API_VERSION) throw new ManifestError("\u8FD9\u4E2A App \u9700\u8981\u66F4\u65B0\u7248\u672C\u7684\u5E94\u7528\u624D\u80FD\u5B89\u88C5");
+  const permissions = readPermissions(source.permissions);
+  const requiredPermissions = readRequiredPermissions(source.requiredPermissions, permissions);
+  const modelPurposes = readModelPurposes(source.modelPurposes);
+  const wantsModel = permissions.includes("model");
+  if (wantsModel && modelPurposes.length === 0) throw new ManifestError("\u7533\u8BF7\u4E86\u8C03\u6A21\u578B\uFF08model\uFF09\u6743\u9650\uFF0C\u5C31\u8981\u5728 modelPurposes \u91CC\u767B\u8BB0\u81F3\u5C11\u4E00\u6761\u7528\u9014");
+  if (!wantsModel && modelPurposes.length > 0) throw new ManifestError("\u767B\u8BB0\u4E86\u8C03\u6A21\u578B\u7684\u7528\u9014\uFF0C\u5374\u6CA1\u6709\u7533\u8BF7\u8C03\u6A21\u578B\uFF08model\uFF09\u6743\u9650");
+  return { id: source.id, name, version, author, description, api, permissions, requiredPermissions, modelPurposes };
+}
+function validateManifest(raw2) {
+  try {
+    return { ok: true, manifest: buildManifest(raw2) };
+  } catch (error) {
+    if (error instanceof ManifestError) return { ok: false, error: error.message };
+    throw error;
+  }
+}
+var ID_PATTERN, PURPOSE_ID_PATTERN, MAX_MODEL_PURPOSES, LAYOUT_BREAKING_CHARS, ManifestError, charCount, quote;
+var init_manifest = __esm({
+  "utils/customApps/manifest.ts"() {
+    "use strict";
+    init_define_import_meta_env();
+    init_limits();
+    init_types();
+    ID_PATTERN = /^[a-z0-9][a-z0-9.-]{2,63}$/;
+    PURPOSE_ID_PATTERN = /^[a-z0-9-]{1,32}$/;
+    MAX_MODEL_PURPOSES = 10;
+    LAYOUT_BREAKING_CHARS = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/u;
+    ManifestError = class extends Error {
+    };
+    charCount = (text5) => [...text5].length;
+    quote = (value) => typeof value === "string" ? JSON.stringify(charCount(value) > 40 ? `${[...value].slice(0, 40).join("")}\u2026` : value) : "\u975E\u6587\u5B57\u7684\u4E00\u9879";
+  }
+});
+
+// utils/customApps/restoredApps.ts
+function clampModelLimits(raw2) {
+  const limits = {};
+  for (const [key, steps] of Object.entries(LIMIT_STEPS)) {
+    const value = raw2[key];
+    if (typeof value === "number" && Number.isFinite(value)) limits[key] = Math.round(Math.min(steps[steps.length - 1], Math.max(steps[0], value)));
+  }
+  return limits;
+}
+function cleanGrants(raw2) {
+  const grants = {};
+  for (const key of ["characters", "chatRead", "memoryRecall"]) {
+    const list = raw2[key];
+    if (Array.isArray(list)) grants[key] = list.filter((item) => typeof item === "string");
+  }
+  if (typeof raw2.userProfile === "boolean") grants.userProfile = raw2.userProfile;
+  return grants;
+}
+function sanitizeRestoredCustomApps(rows) {
+  const apps = [];
+  const droppedIds = /* @__PURE__ */ new Set();
+  for (const row of rows) {
+    if (!isRecord4(row) || typeof row.id !== "string") continue;
+    const { grants, modelLimits, storageQuotaBytes, packageIcon, fullscreen, ...rest } = row;
+    const checked2 = validateManifest(row.manifest);
+    if (!checked2.ok || checked2.manifest.id !== row.id || typeof row.code !== "string" || typeof row.icon !== "string") {
+      droppedIds.add(row.id);
+      continue;
+    }
+    apps.push({
+      ...rest,
+      manifest: checked2.manifest,
+      // 这几项到处被当成固定类型直接用（留底图标会被放回 icon 再调字符串方法），类型不对的不带过来
+      disabled: row.disabled === true,
+      ...typeof packageIcon === "string" ? { packageIcon } : {},
+      ...typeof fullscreen === "boolean" ? { fullscreen } : {},
+      // shortcut: 过审来源在本机还没法重新核验（没有分享码和审核库），一律记成文件导入；有了审核库后改成恢复时按包重新核验
+      source: "file",
+      ...isRecord4(grants) ? { grants: cleanGrants(grants) } : {},
+      ...isRecord4(modelLimits) ? { modelLimits: clampModelLimits(modelLimits) } : {},
+      ...typeof storageQuotaBytes === "number" ? { storageQuotaBytes: clampCustomAppQuota(storageQuotaBytes) } : {}
+    });
+  }
+  return { apps, droppedIds };
+}
+var LIMIT_STEPS, isRecord4;
+var init_restoredApps = __esm({
+  "utils/customApps/restoredApps.ts"() {
+    "use strict";
+    init_define_import_meta_env();
+    init_manifest();
+    init_limits();
+    LIMIT_STEPS = {
+      autoPerDay: MODEL_AUTO_PER_DAY_STEPS,
+      userPerDay: MODEL_USER_PER_DAY_STEPS,
+      userPerMinute: MODEL_USER_PER_MINUTE_STEPS,
+      recallPerDay: MEMORY_RECALL_PER_DAY_STEPS
+    };
+    isRecord4 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
   }
 });
 
@@ -6223,7 +6739,7 @@ var init_roomTemplateAssets = __esm({
 
 // features/collaboration/types.ts
 var EMPTY_COLLABORATION_API_PROFILE, DEFAULT_COLLABORATION_SETTINGS;
-var init_types = __esm({
+var init_types2 = __esm({
   "features/collaboration/types.ts"() {
     "use strict";
     init_define_import_meta_env();
@@ -6255,7 +6771,7 @@ var init_store = __esm({
     "use strict";
     init_define_import_meta_env();
     init_userSpaces();
-    init_types();
+    init_types2();
     init_appearance();
     DB_VERSION3 = 1;
     STORE_SESSIONS = "sessions";
@@ -7415,7 +7931,7 @@ async function saveFriendFeedSettings(settings) {
   if (settings.npcPrompt !== void 0 && (typeof settings.npcPrompt !== "string" || settings.npcPrompt.length > 3e3)) throw new Error("\u8DEF\u4EBA\u63D0\u793A\u8BCD\u6700\u591A 3000 \u5B57");
   const user = await DB.getUserProfile();
   await mutate((state) => {
-    const next = resolveFriendFeedSettings(settings);
+    const next = resolveFriendFeedSettings({ ...settings, weiboProfile: state.settings?.weiboProfile });
     const reserved = new Set([
       "user",
       "\u7528\u6237",
@@ -7791,6 +8307,9 @@ function clearStaleMemoryMirror(transaction, charId, newId) {
     if (Number.isFinite(hwm) && hwm >= newId) assets.delete(key);
   };
 }
+function matchesDiaryCard(msg, entry) {
+  return msg.charId === entry.charId && msg.type === "score_card" && msg.metadata?.source === "journal-exchange" && msg.metadata.scoreCard?.type === "diary_card" && msg.metadata.scoreCard.date === entry.date;
+}
 function makeSpaceOpener(DB_NAME3) {
   let dbPromise2 = null;
   const open2 = () => {
@@ -8036,6 +8555,8 @@ function makeSpaceOpener(DB_NAME3) {
         createStore(STORE_STORY_THEATERS, { keyPath: "id" });
         createStore(STORE_STORY_THEATER_PRESETS, { keyPath: "id" });
         createStore(STORE_STORY_THEATER_MASKS, { keyPath: "id" });
+        createStore(STORE_CUSTOM_APPS, { keyPath: "id" });
+        createStore(STORE_CUSTOM_APP_DATA, { keyPath: ["appId", "key"] });
         createStore(STORE_HOTNEWS, { keyPath: "id" });
         if (!db.objectStoreNames.contains("memory_nodes")) {
           const mnStore = db.createObjectStore("memory_nodes", { keyPath: "id" });
@@ -8256,11 +8777,14 @@ async function healAllCharactersOnReadFailure(db, spaceId, originalError) {
   if (healedCount > 0) trackEvent("\u81EA\u52A8\u6062\u590D\u635F\u574F\u89D2\u8272\u6863\u6848", { \u7ED3\u679C: "\u6210\u529F" });
   return characters;
 }
-var DB_NAME2, DB_VERSION4, STORE_CHARACTERS, STORE_CHAR_GROUPS, STORE_MESSAGES2, STORE_EMOJIS, STORE_EMOJI_CATEGORIES, STORE_THEMES, STORE_ASSETS2, STORE_BLOB_ASSETS, STORE_SCHEDULED, STORE_GALLERY, STORE_USER, STORE_DIARIES, STORE_TASKS, STORE_TASKS_V2, STORE_CHAR_WALLETS, STORE_WALLET_TX, STORE_CHAR_HOMES, STORE_JOB_SESSIONS, STORE_JOB_POSITIONS, STORE_JOB_NOTES, STORE_JOB_RESUMES, STORE_JOB_PROFILE, STORE_ANNIVERSARIES, STORE_ROOM_TODOS, STORE_ROOM_NOTES, STORE_GROUPS, STORE_JOURNAL_STICKERS, STORE_SOCIAL_POSTS, STORE_COURSES, STORE_GAMES, STORE_WORLDBOOKS, STORE_NOVELS, STORE_BANK_TX, STORE_BANK_DATA, STORE_XHS_STOCK, STORE_XHS_ACTIVITIES, STORE_XHS_OWNED_POSTS, STORE_SONGS, STORE_QUIZZES, STORE_GUIDEBOOK, STORE_LIFE_SIM, STORE_DAILY_SCHEDULE, STORE_HANDBOOK, STORE_TRACKERS, STORE_TRACKER_ENTRIES, STORE_HOTNEWS, STORE_VR_NOVELS, STORE_VR_ANNOTATIONS, STORE_CC_PARTS, STORE_VR_MUSIC, STORE_VR_GUESTBOOK, STORE_VR_SCRIPTS, STORE_VR_PLAYS, STORE_VR_PRESETS, STORE_VR_LETTERS, STORE_VR_SETTINGS, STORE_API_CALL_LOG, STORE_WORLDS, STORE_WORLD_EPISODES, STORE_LIFE_RECORDS, STORE_MED_PLANS, STORE_LIFE_SETTINGS, STORE_WORKOUT_ROUTINES, STORE_STORY_THEATERS, STORE_STORY_THEATER_PRESETS, STORE_STORY_THEATER_MASKS, API_CALL_LOG_MAX_AGE_MS, API_CALL_LOG_MAX_ENTRIES, WIDGET_DIGEST_INDEX, API_USAGE_DAILY_ID, digestNumber, digestText, SULLY_CATEGORY_ID, SULLY_PRESET_EMOJIS, withoutRuntimeRecall, spaceOpeners, openDB2, normalizeWorldRelationships, seededSafetySpaces, DB;
+var DB_NAME2, DB_VERSION4, STORE_CHARACTERS, STORE_CHAR_GROUPS, STORE_MESSAGES2, STORE_EMOJIS, STORE_EMOJI_CATEGORIES, STORE_THEMES, STORE_ASSETS2, STORE_BLOB_ASSETS, STORE_SCHEDULED, STORE_GALLERY, STORE_USER, STORE_DIARIES, STORE_TASKS, STORE_TASKS_V2, STORE_CHAR_WALLETS, STORE_WALLET_TX, STORE_CHAR_HOMES, STORE_JOB_SESSIONS, STORE_JOB_POSITIONS, STORE_JOB_NOTES, STORE_JOB_RESUMES, STORE_JOB_PROFILE, STORE_ANNIVERSARIES, STORE_ROOM_TODOS, STORE_ROOM_NOTES, STORE_GROUPS, STORE_JOURNAL_STICKERS, STORE_SOCIAL_POSTS, STORE_COURSES, STORE_GAMES, STORE_WORLDBOOKS, STORE_NOVELS, STORE_BANK_TX, STORE_BANK_DATA, STORE_XHS_STOCK, STORE_XHS_ACTIVITIES, STORE_XHS_OWNED_POSTS, STORE_SONGS, STORE_QUIZZES, STORE_GUIDEBOOK, STORE_LIFE_SIM, STORE_DAILY_SCHEDULE, STORE_HANDBOOK, STORE_TRACKERS, STORE_TRACKER_ENTRIES, STORE_HOTNEWS, STORE_VR_NOVELS, STORE_VR_ANNOTATIONS, STORE_CC_PARTS, STORE_VR_MUSIC, STORE_VR_GUESTBOOK, STORE_VR_SCRIPTS, STORE_VR_PLAYS, STORE_VR_PRESETS, STORE_VR_LETTERS, STORE_VR_SETTINGS, STORE_API_CALL_LOG, STORE_WORLDS, STORE_WORLD_EPISODES, STORE_LIFE_RECORDS, STORE_MED_PLANS, STORE_LIFE_SETTINGS, STORE_WORKOUT_ROUTINES, STORE_STORY_THEATERS, STORE_STORY_THEATER_PRESETS, STORE_STORY_THEATER_MASKS, STORE_CUSTOM_APPS, STORE_CUSTOM_APP_DATA, API_CALL_LOG_MAX_AGE_MS, API_CALL_LOG_MAX_ENTRIES, WIDGET_DIGEST_INDEX, API_USAGE_DAILY_ID, digestNumber, digestText, SULLY_CATEGORY_ID, SULLY_PRESET_EMOJIS, withoutRuntimeRecall, customAppDataRange, requestResult, transactionDone2, spaceOpeners, openDB2, normalizeWorldRelationships, seededSafetySpaces, DB;
 var init_db = __esm({
   "utils/db.ts"() {
     "use strict";
     init_define_import_meta_env();
+    init_jobInbox();
+    init_jobPlanStore();
+    init_companionWardrobe();
     init_contractCalendarStore();
     init_contractAppointments();
     init_messageVoiceStorage();
@@ -8268,6 +8792,7 @@ var init_db = __esm({
     init_letter();
     init_emojiOriginals();
     init_backupReadSnapshot();
+    init_cafeBackupMedia();
     init_backupMessageRows();
     init_backupTableRestore();
     init_backupPageWriter();
@@ -8298,6 +8823,7 @@ var init_db = __esm({
     init_libraryAnnotations();
     init_storyTheaterTimeline();
     init_episodeOrder();
+    init_restoredApps();
     init_postOffice();
     init_signal();
     init_luckinMcpClient();
@@ -8311,7 +8837,7 @@ var init_db = __esm({
     init_backupFormat();
     init_library();
     DB_NAME2 = spaceDatabaseName("AetherOS_Data");
-    DB_VERSION4 = 79;
+    DB_VERSION4 = 80;
     STORE_CHARACTERS = "characters";
     STORE_CHAR_GROUPS = "character_groups";
     STORE_MESSAGES2 = "messages";
@@ -8378,6 +8904,8 @@ var init_db = __esm({
     STORE_STORY_THEATERS = "story_theaters";
     STORE_STORY_THEATER_PRESETS = "story_theater_presets";
     STORE_STORY_THEATER_MASKS = "story_theater_masks";
+    STORE_CUSTOM_APPS = "custom_apps";
+    STORE_CUSTOM_APP_DATA = "custom_app_data";
     API_CALL_LOG_MAX_AGE_MS = 5 * 24 * 60 * 60 * 1e3;
     API_CALL_LOG_MAX_ENTRIES = 2e3;
     WIDGET_DIGEST_INDEX = "widgetDigest";
@@ -8400,6 +8928,16 @@ var init_db = __esm({
       const { memoryPalaceInjection: _recall, roomPlatesInjection: _plates, ...rest } = character2;
       return rest;
     };
+    customAppDataRange = (appId) => IDBKeyRange.bound([appId], [appId, []]);
+    requestResult = (request2) => new Promise((resolve, reject) => {
+      request2.onsuccess = () => resolve(request2.result);
+      request2.onerror = () => reject(request2.error);
+    });
+    transactionDone2 = (tx, label) => new Promise((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error(`${label} aborted`));
+    });
     spaceOpeners = /* @__PURE__ */ new Map();
     openDB2 = () => {
       assertUserSpaceAvailable(SESSION_SPACE_ID);
@@ -8480,6 +9018,28 @@ var init_db = __esm({
         const cleaned = withoutRuntimeRecall(character2);
         await persistCharacterWithHomeMessages(db, cleaned, clearStaleMemoryMirror);
         scheduleCharacterSafetySnapshot(SESSION_SPACE_ID, cleaned);
+      },
+      /** A remote generation can finish after the user has switched outfits. Read and patch the owning model in one transaction. */
+      saveLive2DAction: async (charId, assetId, action) => {
+        const db = await openDB2();
+        let updated;
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_CHARACTERS, "readwrite");
+          const store = tx.objectStore(STORE_CHARACTERS);
+          const request2 = store.get(charId);
+          request2.onsuccess = () => {
+            const character2 = request2.result;
+            if (!character2) return;
+            const patch = saveCompanionCustomAction(character2, assetId, action);
+            if (!patch.videoAvatar && !patch.videoAvatarWardrobe) return;
+            updated = { ...character2, ...patch };
+            store.put(updated);
+          };
+          tx.oncomplete = () => updated ? resolve() : reject(new Error("\u89D2\u8272\u6216\u6A21\u578B\u5DF2\u79FB\u9664\uFF0C\u65E0\u6CD5\u4FDD\u5B58\u8FD9\u4E2A\u52A8\u4F5C"));
+          tx.onerror = () => reject(tx.error || new Error("\u52A8\u4F5C\u4FDD\u5B58\u5931\u8D25"));
+          tx.onabort = () => reject(tx.error || new Error("\u52A8\u4F5C\u4FDD\u5B58\u4E2D\u65AD"));
+        });
+        if (updated) scheduleCharacterSafetySnapshot(SESSION_SPACE_ID, withoutRuntimeRecall(updated));
       },
       /** An asynchronous evaluation updates only emotion fields, never its stale home/history snapshot. */
       saveCharacterEmotion: async (charId, activeBuffs, buffInjection) => {
@@ -8664,6 +9224,55 @@ var init_db = __esm({
           const index2 = transaction.objectStore(STORE_MESSAGES2).index(indexName);
           const request2 = key === void 0 ? index2.count() : index2.count(IDBKeyRange.only(key));
           request2.onsuccess = () => resolve(request2.result || 0);
+          request2.onerror = () => reject(request2.error);
+        });
+      },
+      /**
+       * 消息表按主键每 size 个编号一段，给出每段现有行数和最大编号，只走主键、不读行。
+       * 使用统计（utils/usageStats.ts）拿它判断哪一段变过。游标落进一段后直接跳到下一段开头，
+       * 编号中间的大片空洞不会逐段空转。表不存在时按空处理。
+       */
+      getMessageSegmentFingerprints: async (size) => {
+        const db = await openDB2();
+        if (!db.objectStoreNames.contains(STORE_MESSAGES2)) return [];
+        return new Promise((resolve, reject) => {
+          const transaction = db.transaction(STORE_MESSAGES2, "readonly");
+          const store = transaction.objectStore(STORE_MESSAGES2);
+          const segments = [];
+          const cursorRequest = store.openKeyCursor();
+          cursorRequest.onsuccess = () => {
+            const cursor = cursorRequest.result;
+            if (!cursor || typeof cursor.key !== "number") return;
+            const segment = Math.floor(cursor.key / size);
+            const range = IDBKeyRange.bound(segment * size, (segment + 1) * size, false, true);
+            const entry = { segment, count: 0, maxId: cursor.key };
+            segments.push(entry);
+            const countRequest = store.count(range);
+            countRequest.onsuccess = () => {
+              entry.count = countRequest.result || 0;
+            };
+            const lastRequest = store.openKeyCursor(range, "prev");
+            lastRequest.onsuccess = () => {
+              if (lastRequest.result) entry.maxId = lastRequest.result.key;
+            };
+            cursor.continue((segment + 1) * size);
+          };
+          transaction.oncomplete = () => resolve(segments);
+          transaction.onerror = () => reject(transaction.error);
+          transaction.onabort = () => reject(transaction.error || new Error("getMessageSegmentFingerprints aborted"));
+        });
+      },
+      /**
+       * 按主键读一页消息：编号大于 afterId、小于 beforeId，最多 limit 条，升序。
+       * 不看记忆水位线，表里有的都读出来。表不存在时返回空页。
+       */
+      getMessagesInIdRange: async (afterId, beforeId, limit) => {
+        const db = await openDB2();
+        if (!db.objectStoreNames.contains(STORE_MESSAGES2)) return [];
+        return new Promise((resolve, reject) => {
+          const transaction = db.transaction(STORE_MESSAGES2, "readonly");
+          const request2 = transaction.objectStore(STORE_MESSAGES2).getAll(IDBKeyRange.bound(afterId, beforeId, true, true), limit);
+          request2.onsuccess = () => resolve(request2.result || []);
           request2.onerror = () => reject(request2.error);
         });
       },
@@ -8983,16 +9592,17 @@ var init_db = __esm({
           tx.onabort = () => reject(failure || tx.error || new Error("\u540C\u6B65\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5"));
         });
       },
-      saveMessage: async (msg, voice) => {
+      saveMessage: async (msg, voice, jobMaterial = false) => {
         const db = await openDB2();
         return new Promise((resolve, reject) => {
-          const transaction = db.transaction([STORE_MESSAGES2, STORE_ASSETS2], "readwrite");
+          const transaction = db.transaction(jobMaterial ? [STORE_MESSAGES2, STORE_ASSETS2, STORE_JOB_PROFILE] : [STORE_MESSAGES2, STORE_ASSETS2], "readwrite");
           const store = transaction.objectStore(STORE_MESSAGES2);
           const timestamp2 = typeof msg.timestamp === "number" ? msg.timestamp : Date.now();
           const { timestamp: _ignored, ...payload } = msg;
           const request2 = store.add({ ...payload, timestamp: timestamp2 });
           request2.onsuccess = () => {
             const id = request2.result;
+            if (jobMaterial) receiveSource(transaction, msg, id, timestamp2);
             clearStaleMemoryMirror(transaction, msg.charId, id);
             if (voice) putMessageVoice(transaction.objectStore(STORE_ASSETS2), id, voice);
           };
@@ -9201,12 +9811,13 @@ var init_db = __esm({
       deleteMessage: async (id) => {
         await DB.deleteMessages([id]);
       },
-      deleteMessages: async (ids) => {
-        if (!ids.length) return;
+      deleteMessages: async (ids, diary) => {
+        if (!ids.length && !diary) return;
         const { preserveContentFavoritesBeforeMessageDeletion: preserveContentFavoritesBeforeMessageDeletion2 } = await Promise.resolve().then(() => (init_contentFavorites(), contentFavorites_exports));
-        await preserveContentFavoritesBeforeMessageDeletion2({ ids });
+        if (ids.length) await preserveContentFavoritesBeforeMessageDeletion2({ ids });
         const db = await openDB2();
         const storeNames = [STORE_MESSAGES2, STORE_ASSETS2];
+        if (diary) storeNames.push(STORE_DIARIES);
         const hasAnnStore = db.objectStoreNames.contains(STORE_VR_ANNOTATIONS);
         const hasCharStore = db.objectStoreNames.contains(STORE_CHARACTERS);
         if (hasAnnStore) storeNames.push(STORE_VR_ANNOTATIONS);
@@ -9221,11 +9832,21 @@ var init_db = __esm({
           const deletedMessages = [];
           let effects = null;
           let remaining = uniqueIds.length;
+          if (diary) {
+            const entries2 = transaction.objectStore(STORE_DIARIES);
+            const current = entries2.get(diary.id);
+            current.onsuccess = () => {
+              const entry = current.result;
+              if (entry?.charId !== diary.charId || entry.chatCardMessageId !== diary.chatCardMessageId) return transaction.abort();
+              entries2.delete(diary.id);
+            };
+          }
           for (const id of uniqueIds) {
             const req = store.get(id);
             req.onsuccess = () => {
               const msg = req.result;
               if (msg) {
+                if (diary && !matchesDiaryCard(msg, diary)) return transaction.abort();
                 deletedMessages.push(msg);
                 deleteLinkedSecretNotes(store, msg);
               }
@@ -9304,11 +9925,13 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_GROUPS, "readwrite");
         transaction.objectStore(STORE_GROUPS).put(group);
+        return transactionDone2(transaction, "saveGroup");
       },
       deleteGroup: async (id) => {
         const db = await openDB2();
         const transaction = db.transaction(STORE_GROUPS, "readwrite");
         transaction.objectStore(STORE_GROUPS).delete(id);
+        return transactionDone2(transaction, "deleteGroup");
       },
       getGroupMessages: async (groupId) => {
         const db = await openDB2();
@@ -9361,11 +9984,13 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_SOCIAL_POSTS, "readwrite");
         transaction.objectStore(STORE_SOCIAL_POSTS).put(post);
+        return transactionDone2(transaction, "saveSocialPost");
       },
       deleteSocialPost: async (id) => {
         const db = await openDB2();
         const transaction = db.transaction(STORE_SOCIAL_POSTS, "readwrite");
         transaction.objectStore(STORE_SOCIAL_POSTS).delete(id);
+        return transactionDone2(transaction, "deleteSocialPost");
       },
       /** 一个事务删一批帖子（Spark 帖子保留清理用），评论在帖子行里，跟着一起删。 */
       deleteSocialPosts: async (ids) => {
@@ -9384,6 +10009,7 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_SOCIAL_POSTS, "readwrite");
         transaction.objectStore(STORE_SOCIAL_POSTS).clear();
+        return transactionDone2(transaction, "clearSocialPosts");
       },
       getEmojis: async () => {
         const db = await openDB2();
@@ -9409,6 +10035,7 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_EMOJIS, "readwrite");
         transaction.objectStore(STORE_EMOJIS).delete(name);
+        return transactionDone2(transaction, "deleteEmoji");
       },
       // A scan may be older than a re-import or a move in another tab.
       deleteScannedEmojis: async (items) => {
@@ -9595,6 +10222,7 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_THEMES, "readwrite");
         transaction.objectStore(STORE_THEMES).delete(id);
+        return transactionDone2(transaction, "deleteTheme");
       },
       getAllAssets: async () => {
         const db = await openDB2();
@@ -9915,11 +10543,13 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_JOURNAL_STICKERS, "readwrite");
         transaction.objectStore(STORE_JOURNAL_STICKERS).put({ name, url });
+        return transactionDone2(transaction, "saveJournalSticker");
       },
       deleteJournalSticker: async (name) => {
         const db = await openDB2();
         const transaction = db.transaction(STORE_JOURNAL_STICKERS, "readwrite");
         transaction.objectStore(STORE_JOURNAL_STICKERS).delete(name);
+        return transactionDone2(transaction, "deleteJournalSticker");
       },
       saveGalleryImage: async (img) => {
         const db = await openDB2();
@@ -10060,11 +10690,13 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_XHS_STOCK, "readwrite");
         transaction.objectStore(STORE_XHS_STOCK).put(img);
+        return transactionDone2(transaction, "saveXhsStockImage");
       },
       deleteXhsStockImage: async (id) => {
         const db = await openDB2();
         const transaction = db.transaction(STORE_XHS_STOCK, "readwrite");
         transaction.objectStore(STORE_XHS_STOCK).delete(id);
+        return transactionDone2(transaction, "deleteXhsStockImage");
       },
       updateXhsStockImageUsage: async (id) => {
         const db = await openDB2();
@@ -10089,6 +10721,7 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_XHS_ACTIVITIES, "readwrite");
         transaction.objectStore(STORE_XHS_ACTIVITIES).put(activity);
+        return transactionDone2(transaction, "saveXhsActivity");
       },
       getXhsActivities: async (characterId, limit) => {
         const db = await openDB2();
@@ -10119,6 +10752,7 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_XHS_ACTIVITIES, "readwrite");
         transaction.objectStore(STORE_XHS_ACTIVITIES).delete(id);
+        return transactionDone2(transaction, "deleteXhsActivity");
       },
       clearXhsActivities: async (characterId) => {
         const activities = await DB.getXhsActivities(characterId);
@@ -10290,15 +10924,45 @@ var init_db = __esm({
           request2.onerror = () => reject(request2.error);
         });
       },
-      saveDiary: async (diary) => {
+      saveDiary: async (diary, card) => {
         const db = await openDB2();
-        const transaction = db.transaction(STORE_DIARIES, "readwrite");
-        transaction.objectStore(STORE_DIARIES).put(diary);
+        const tx = db.transaction(card ? [STORE_DIARIES, STORE_MESSAGES2, STORE_ASSETS2] : STORE_DIARIES, "readwrite");
+        const entries2 = tx.objectStore(STORE_DIARIES);
+        let saved = diary;
+        if (!card) entries2.put(diary);
+        else {
+          const messages2 = tx.objectStore(STORE_MESSAGES2);
+          const current = entries2.get(diary.id);
+          current.onsuccess = () => {
+            const entry = current.result;
+            if (!entry || entry.charId !== diary.charId || entry.date !== diary.date) return tx.abort();
+            const payload = { content: JSON.stringify(card), metadata: { scoreCard: card, source: "journal-exchange" } };
+            const create = () => {
+              const add = messages2.add({ ...payload, charId: diary.charId, role: "system", type: "score_card", timestamp: Date.now() });
+              add.onsuccess = () => {
+                const id = add.result;
+                clearStaleMemoryMirror(tx, diary.charId, id);
+                saved = { ...diary, chatCardMessageId: id };
+                entries2.put(saved);
+              };
+            };
+            if (!entry.chatCardMessageId) return create();
+            const old = messages2.get(entry.chatCardMessageId);
+            old.onsuccess = () => {
+              const msg = old.result;
+              if (!msg) return create();
+              if (!matchesDiaryCard(msg, entry)) return tx.abort();
+              messages2.put({ ...msg, content: payload.content, metadata: { ...msg.metadata, ...payload.metadata } });
+              saved = { ...diary, chatCardMessageId: msg.id };
+              entries2.put(saved);
+            };
+          };
+        }
+        await transactionDone2(tx, "\u4FDD\u5B58\u4EA4\u6362\u65E5\u8BB0");
+        return saved;
       },
-      deleteDiary: async (id) => {
-        const db = await openDB2();
-        const transaction = db.transaction(STORE_DIARIES, "readwrite");
-        transaction.objectStore(STORE_DIARIES).delete(id);
+      deleteDiary: async (entry) => {
+        return DB.deleteMessages(entry.chatCardMessageId ? [entry.chatCardMessageId] : [], entry);
       },
       getContractRecords: async (charId) => readContractRecords(await openDB2(), charId),
       getAllTasks: async (excludeMigratedCopies = false) => {
@@ -10341,11 +11005,13 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_TASKS_V2, "readwrite");
         transaction.objectStore(STORE_TASKS_V2).put(task);
+        return transactionDone2(transaction, "saveTaskV2");
       },
       deleteTaskV2: async (id) => {
         const db = await openDB2();
         const transaction = db.transaction(STORE_TASKS_V2, "readwrite");
         transaction.objectStore(STORE_TASKS_V2).delete(id);
+        return transactionDone2(transaction, "deleteTaskV2");
       },
       // --- 资产系统（钱包 / 智能家居）---
       getWalletProfile: async (charId) => {
@@ -10365,6 +11031,27 @@ var init_db = __esm({
           req.onsuccess = () => resolve(req.result || []);
           req.onerror = () => reject(req.error);
         });
+      },
+      replaceGeneratedWallet: async (profile, resetHistory) => {
+        const db = await openDB2();
+        const tx = db.transaction([STORE_CHAR_WALLETS, STORE_WALLET_TX], "readwrite");
+        const wallets = tx.objectStore(STORE_CHAR_WALLETS);
+        const history = tx.objectStore(STORE_WALLET_TX);
+        const current = await requestResult(wallets.get(profile.charId));
+        if (current?.accounts.some((account) => account.id.startsWith("voyage-reserve/")))
+          throw new Error("\u65C5\u884C\u9884\u7559\u6B3E\u5C1A\u672A\u7ED3\u6E05\uFF0C\u8FD4\u7A0B\u6216\u505C\u6B62\u65C5\u884C\u540E\u53EF\u4EE5\u91CD\u65B0\u751F\u6210\u3002");
+        if (!resetHistory && current) throw new Error("\u8D44\u4EA7\u6863\u6848\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u67E5\u770B\u3002");
+        wallets.put(current?.currency ? { ...profile, currency: current.currency } : profile);
+        if (resetHistory) {
+          const keys = history.index("charId").openKeyCursor(profile.charId);
+          keys.onsuccess = () => {
+            const cursor = keys.result;
+            if (!cursor) return;
+            history.delete(cursor.primaryKey);
+            cursor.continue();
+          };
+        }
+        return transactionDone2(tx, "\u66F4\u65B0\u8D44\u4EA7\u6863\u6848");
       },
       saveWalletProfile: async (profile) => {
         const db = await openDB2();
@@ -10421,105 +11108,26 @@ var init_db = __esm({
         const db = await openDB2();
         db.transaction(STORE_CHAR_HOMES, "readwrite").objectStore(STORE_CHAR_HOMES).delete(charId);
       },
-      // --- 上岸计划（求职工作台）---
-      /** 全部会话，最近更新在前 */
-      getJobSessions: async () => {
-        const db = await openDB2();
-        if (!db.objectStoreNames.contains(STORE_JOB_SESSIONS)) return [];
-        return new Promise((resolve, reject) => {
-          const req = db.transaction(STORE_JOB_SESSIONS, "readonly").objectStore(STORE_JOB_SESSIONS).getAll();
-          req.onsuccess = () => resolve((req.result || []).sort((a, b) => b.updatedAt - a.updatedAt));
-          req.onerror = () => reject(req.error);
-        });
-      },
-      saveJobSession: async (session2) => {
-        const db = await openDB2();
-        db.transaction(STORE_JOB_SESSIONS, "readwrite").objectStore(STORE_JOB_SESSIONS).put(session2);
-      },
-      deleteJobSession: async (id) => {
-        const db = await openDB2();
-        db.transaction(STORE_JOB_SESSIONS, "readwrite").objectStore(STORE_JOB_SESSIONS).delete(id);
-      },
-      /** 全部岗位卡，最近更新在前 */
-      getJobPositions: async () => {
-        const db = await openDB2();
-        if (!db.objectStoreNames.contains(STORE_JOB_POSITIONS)) return [];
-        return new Promise((resolve, reject) => {
-          const req = db.transaction(STORE_JOB_POSITIONS, "readonly").objectStore(STORE_JOB_POSITIONS).getAll();
-          req.onsuccess = () => resolve((req.result || []).sort((a, b) => b.updatedAt - a.updatedAt));
-          req.onerror = () => reject(req.error);
-        });
-      },
-      saveJobPosition: async (position) => {
-        const db = await openDB2();
-        return new Promise((resolve, reject) => {
-          const tx = db.transaction(STORE_JOB_POSITIONS, "readwrite");
-          tx.objectStore(STORE_JOB_POSITIONS).put(position);
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => reject(tx.error);
-          tx.onabort = () => reject(tx.error);
-        });
-      },
-      deleteJobPosition: async (id) => {
-        const db = await openDB2();
-        return new Promise((resolve, reject) => {
-          const tx = db.transaction(STORE_JOB_POSITIONS, "readwrite");
-          tx.objectStore(STORE_JOB_POSITIONS).delete(id);
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => reject(tx.error);
-          tx.onabort = () => reject(tx.error);
-        });
-      },
-      /** 全部笔记，新的在前 */
-      getJobNotes: async () => {
-        const db = await openDB2();
-        if (!db.objectStoreNames.contains(STORE_JOB_NOTES)) return [];
-        return new Promise((resolve, reject) => {
-          const req = db.transaction(STORE_JOB_NOTES, "readonly").objectStore(STORE_JOB_NOTES).getAll();
-          req.onsuccess = () => resolve((req.result || []).sort((a, b) => (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt)));
-          req.onerror = () => reject(req.error);
-        });
-      },
-      saveJobNote: async (note) => {
-        const db = await openDB2();
-        db.transaction(STORE_JOB_NOTES, "readwrite").objectStore(STORE_JOB_NOTES).put(note);
-      },
-      deleteJobNote: async (id) => {
-        const db = await openDB2();
-        db.transaction(STORE_JOB_NOTES, "readwrite").objectStore(STORE_JOB_NOTES).delete(id);
-      },
-      /** 全部简历（已脱敏），新的在前 */
-      getJobResumes: async () => {
-        const db = await openDB2();
-        if (!db.objectStoreNames.contains(STORE_JOB_RESUMES)) return [];
-        return new Promise((resolve, reject) => {
-          const req = db.transaction(STORE_JOB_RESUMES, "readonly").objectStore(STORE_JOB_RESUMES).getAll();
-          req.onsuccess = () => resolve((req.result || []).sort((a, b) => b.createdAt - a.createdAt));
-          req.onerror = () => reject(req.error);
-        });
-      },
-      saveJobResume: async (resume) => {
-        const db = await openDB2();
-        db.transaction(STORE_JOB_RESUMES, "readwrite").objectStore(STORE_JOB_RESUMES).put(resume);
-      },
-      deleteJobResume: async (id) => {
-        const db = await openDB2();
-        db.transaction(STORE_JOB_RESUMES, "readwrite").objectStore(STORE_JOB_RESUMES).delete(id);
-      },
-      /** 竞争力档案（用户级单份 id='main'）；表未建/未写过返回 null */
-      getJobProfile: async () => {
-        const db = await openDB2();
-        if (!db.objectStoreNames.contains(STORE_JOB_PROFILE)) return null;
-        return new Promise((resolve, reject) => {
-          const req = db.transaction(STORE_JOB_PROFILE, "readonly").objectStore(STORE_JOB_PROFILE).get("main");
-          req.onsuccess = () => resolve(req.result || null);
-          req.onerror = () => reject(req.error);
-        });
-      },
-      saveJobProfile: async (profile) => {
-        const db = await openDB2();
-        db.transaction(STORE_JOB_PROFILE, "readwrite").objectStore(STORE_JOB_PROFILE).put({ ...profile, id: "main" });
-      },
+      // --- 上岸计划 ---
+      includeJobSources: async (plan, role, messages2) => includeSources(await openDB2(), plan, role, messages2),
+      getJobInbox: async (plan, role) => readInbox(await openDB2(), plan, role),
+      assignJobSource: async (source, dest, skip) => assignSource(await openDB2(), source, dest, skip),
+      getJobPlans: async () => readPlans(await openDB2()),
+      changeJobPlan: async (expected, edit) => changePlan(await openDB2(), expected, edit),
+      getJobSessions: async (planId) => (await listPlanItems(await openDB2(), STORE_JOB_SESSIONS, planId)).sort((a, b) => b.updatedAt - a.updatedAt),
+      saveJobSession: async (row, check) => writePlanItem(await openDB2(), STORE_JOB_SESSIONS, row, false, check),
+      deleteJobSession: async (id, check) => writePlanItem(await openDB2(), STORE_JOB_SESSIONS, { id }, true, check),
+      getJobPositions: async (planId) => (await listPlanItems(await openDB2(), STORE_JOB_POSITIONS, planId)).sort((a, b) => b.updatedAt - a.updatedAt),
+      saveJobPosition: async (row, check) => writePlanItem(await openDB2(), STORE_JOB_POSITIONS, row, false, check),
+      deleteJobPosition: async (id, check) => writePlanItem(await openDB2(), STORE_JOB_POSITIONS, { id }, true, check),
+      getJobNotes: async (planId) => (await listPlanItems(await openDB2(), STORE_JOB_NOTES, planId)).sort((a, b) => (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt)),
+      saveJobNote: async (row, check) => writePlanItem(await openDB2(), STORE_JOB_NOTES, row, false, check),
+      deleteJobNote: async (id, check) => writePlanItem(await openDB2(), STORE_JOB_NOTES, { id }, true, check),
+      getJobResumes: async (planId) => (await listPlanItems(await openDB2(), STORE_JOB_RESUMES, planId)).sort((a, b) => b.createdAt - a.createdAt),
+      saveJobResume: async (row, check) => writePlanItem(await openDB2(), STORE_JOB_RESUMES, row, false, check),
+      deleteJobResume: async (id, check) => writePlanItem(await openDB2(), STORE_JOB_RESUMES, { id }, true, check),
+      getJobProfile: async (planId) => (await listPlanItems(await openDB2(), STORE_JOB_PROFILE, planId))[0] ?? null,
+      saveJobProfile: async (row, check) => writePlanItem(await openDB2(), STORE_JOB_PROFILE, row, false, check),
       /**
        * 老任务（STORE_TASKS）→ 新任务（STORE_TASKS_V2）一次性迁移。
        * 规则：
@@ -10626,6 +11234,7 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_ROOM_TODOS, "readwrite");
         transaction.objectStore(STORE_ROOM_TODOS).put(todo);
+        return transactionDone2(transaction, "saveRoomTodo");
       },
       getRoomNotes: async (charId) => {
         const db = await openDB2();
@@ -10646,11 +11255,13 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_ROOM_NOTES, "readwrite");
         transaction.objectStore(STORE_ROOM_NOTES).put(note);
+        return transactionDone2(transaction, "saveRoomNote");
       },
       deleteRoomNote: async (id) => {
         const db = await openDB2();
         const transaction = db.transaction(STORE_ROOM_NOTES, "readwrite");
         transaction.objectStore(STORE_ROOM_NOTES).delete(id);
+        return transactionDone2(transaction, "deleteRoomNote");
       },
       // ─── Daily Schedule (角色日程表) ───
       getDailySchedule: async (charId, date) => {
@@ -10717,6 +11328,7 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_HOTNEWS, "readwrite");
         transaction.objectStore(STORE_HOTNEWS).put(snapshot);
+        return transactionDone2(transaction, "saveHotNewsSnapshot");
       },
       // 拿最近一次快照（按 fetchedAt 倒序），失败兜底与 App 展示用
       getLatestHotNewsSnapshot: async () => {
@@ -10816,11 +11428,13 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_HANDBOOK, "readwrite");
         transaction.objectStore(STORE_HANDBOOK).put(entry);
+        return transactionDone2(transaction, "saveHandbook");
       },
       deleteHandbook: async (date) => {
         const db = await openDB2();
         const transaction = db.transaction(STORE_HANDBOOK, "readwrite");
         transaction.objectStore(STORE_HANDBOOK).delete(date);
+        return transactionDone2(transaction, "deleteHandbook");
       },
       // ─── Trackers (手账打卡引擎) ───
       getAllTrackers: async () => {
@@ -11039,6 +11653,7 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_COURSES, "readwrite");
         transaction.objectStore(STORE_COURSES).delete(id);
+        return transactionDone2(transaction, "deleteCourse");
       },
       // --- Quiz / Practice Book ---
       getAllQuizzes: async () => {
@@ -11056,11 +11671,13 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_QUIZZES, "readwrite");
         transaction.objectStore(STORE_QUIZZES).put(quiz);
+        return transactionDone2(transaction, "saveQuiz");
       },
       deleteQuiz: async (id) => {
         const db = await openDB2();
         const transaction = db.transaction(STORE_QUIZZES, "readwrite");
         transaction.objectStore(STORE_QUIZZES).delete(id);
+        return transactionDone2(transaction, "deleteQuiz");
       },
       getAllGames: async () => {
         const db = await openDB2();
@@ -11077,11 +11694,13 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_GAMES, "readwrite");
         transaction.objectStore(STORE_GAMES).put({ ...game, widgetDigest: gameWidgetDigest(game) });
+        return transactionDone2(transaction, "saveGame");
       },
       deleteGame: async (id) => {
         const db = await openDB2();
         const transaction = db.transaction(STORE_GAMES, "readwrite");
         transaction.objectStore(STORE_GAMES).delete(id);
+        return transactionDone2(transaction, "deleteGame");
       },
       getAllWorldbooks: async () => {
         const db = await openDB2();
@@ -11098,11 +11717,13 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_WORLDBOOKS, "readwrite");
         transaction.objectStore(STORE_WORLDBOOKS).put(book);
+        return transactionDone2(transaction, "saveWorldbook");
       },
       deleteWorldbook: async (id) => {
         const db = await openDB2();
         const transaction = db.transaction(STORE_WORLDBOOKS, "readwrite");
         transaction.objectStore(STORE_WORLDBOOKS).delete(id);
+        return transactionDone2(transaction, "deleteWorldbook");
       },
       // Read current records and update the library + mounted caches atomically.
       // Never loop updateWorldbook with a captured React character snapshot.
@@ -11224,6 +11845,7 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_STORY_THEATER_PRESETS, "readwrite");
         transaction.objectStore(STORE_STORY_THEATER_PRESETS).delete(id);
+        return transactionDone2(transaction, "deleteStoryTheaterPreset");
       },
       getStoryTheaterMasks: async () => {
         const db = await openDB2();
@@ -11248,6 +11870,73 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_STORY_THEATER_MASKS, "readwrite");
         transaction.objectStore(STORE_STORY_THEATER_MASKS).delete(id);
+        return transactionDone2(transaction, "deleteStoryTheaterMask");
+      },
+      // ─── 自定义 App（docs/custom-apps.md「数据」）──────────────────
+      // 数据表的方法都只按传进来的 appId 取自己那一段，没有跨 App 读写的入口。
+      getCustomApps: async () => {
+        const db = await openDB2();
+        return requestResult(db.transaction(STORE_CUSTOM_APPS, "readonly").objectStore(STORE_CUSTOM_APPS).getAll());
+      },
+      getCustomApp: async (id) => {
+        const db = await openDB2();
+        return requestResult(db.transaction(STORE_CUSTOM_APPS, "readonly").objectStore(STORE_CUSTOM_APPS).get(id));
+      },
+      saveCustomApp: async (app) => {
+        const db = await openDB2();
+        const tx = db.transaction(STORE_CUSTOM_APPS, "readwrite");
+        tx.objectStore(STORE_CUSTOM_APPS).put(app);
+        return transactionDone2(tx, "saveCustomApp");
+      },
+      /** 卸载：包和它的全部数据在同一个事务里删，不会留下没有主人的数据。 */
+      deleteCustomApp: async (id) => {
+        const db = await openDB2();
+        const tx = db.transaction([STORE_CUSTOM_APPS, STORE_CUSTOM_APP_DATA], "readwrite");
+        tx.objectStore(STORE_CUSTOM_APPS).delete(id);
+        tx.objectStore(STORE_CUSTOM_APP_DATA).delete(customAppDataRange(id));
+        return transactionDone2(tx, "deleteCustomApp");
+      },
+      getCustomAppData: async (appId, key) => {
+        const db = await openDB2();
+        return requestResult(db.transaction(STORE_CUSTOM_APP_DATA, "readonly").objectStore(STORE_CUSTOM_APP_DATA).get([appId, key]));
+      },
+      putCustomAppData: async (record6) => {
+        const db = await openDB2();
+        const tx = db.transaction(STORE_CUSTOM_APP_DATA, "readwrite");
+        tx.objectStore(STORE_CUSTOM_APP_DATA).put(record6);
+        return transactionDone2(tx, "putCustomAppData");
+      },
+      deleteCustomAppData: async (appId, key) => {
+        const db = await openDB2();
+        const tx = db.transaction(STORE_CUSTOM_APP_DATA, "readwrite");
+        tx.objectStore(STORE_CUSTOM_APP_DATA).delete([appId, key]);
+        return transactionDone2(tx, "deleteCustomAppData");
+      },
+      listCustomAppDataKeys: async (appId) => {
+        const db = await openDB2();
+        const keys = await requestResult(db.transaction(STORE_CUSTOM_APP_DATA, "readonly").objectStore(STORE_CUSTOM_APP_DATA).getAllKeys(customAppDataRange(appId)));
+        return keys.map((key) => key[1]);
+      },
+      clearCustomAppData: async (appId) => {
+        const db = await openDB2();
+        const tx = db.transaction(STORE_CUSTOM_APP_DATA, "readwrite");
+        tx.objectStore(STORE_CUSTOM_APP_DATA).delete(customAppDataRange(appId));
+        return transactionDone2(tx, "clearCustomAppData");
+      },
+      /** 这个 App 全部记录的 size 之和。用游标逐条累加，配额上限是几百 MB，不整段读进内存。 */
+      getCustomAppDataUsage: async (appId) => {
+        const db = await openDB2();
+        return new Promise((resolve, reject) => {
+          let used = 0;
+          const request2 = db.transaction(STORE_CUSTOM_APP_DATA, "readonly").objectStore(STORE_CUSTOM_APP_DATA).openCursor(customAppDataRange(appId));
+          request2.onsuccess = () => {
+            const cursor = request2.result;
+            if (!cursor) return resolve(used);
+            used += cursor.value.size;
+            cursor.continue();
+          };
+          request2.onerror = () => reject(request2.error);
+        });
       },
       getAllNovels: async () => {
         const db = await openDB2();
@@ -11264,11 +11953,13 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_NOVELS, "readwrite");
         transaction.objectStore(STORE_NOVELS).put(novel);
+        return transactionDone2(transaction, "saveNovel");
       },
       deleteNovel: async (id) => {
         const db = await openDB2();
         const transaction = db.transaction(STORE_NOVELS, "readwrite");
         transaction.objectStore(STORE_NOVELS).delete(id);
+        return transactionDone2(transaction, "deleteNovel");
       },
       // --- VR World 「彼方」 全局小说库 ---
       getVRLibraryCategories: async () => {
@@ -11458,6 +12149,7 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_CC_PARTS, "readwrite");
         transaction.objectStore(STORE_CC_PARTS).delete(id);
+        return transactionDone2(transaction, "deleteCustomCreatorPart");
       },
       // --- 听歌房共享状态（单例 id='state'） ---
       getVRMusicRoom: async () => {
@@ -11474,6 +12166,7 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_VR_MUSIC, "readwrite");
         transaction.objectStore(STORE_VR_MUSIC).put({ ...state, id: "state" });
+        return transactionDone2(transaction, "saveVRMusicRoom");
       },
       // --- 留言簿共享状态（单例 id='board'） ---
       getVRGuestbook: async () => {
@@ -11609,6 +12302,7 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_VR_LETTERS, "readwrite");
         transaction.objectStore(STORE_VR_LETTERS).put(letter);
+        return transactionDone2(transaction, "saveVRLetter");
       },
       saveVRLetters: async (letters) => {
         if (letters.length === 0) return;
@@ -11625,6 +12319,7 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_VR_LETTERS, "readwrite");
         transaction.objectStore(STORE_VR_LETTERS).delete(id);
+        return transactionDone2(transaction, "deleteVRLetter");
       },
       // --- 家园（世界定义 + 演绎历史）---
       getWorlds: async () => {
@@ -12019,11 +12714,13 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_BANK_TX, "readwrite");
         transaction.objectStore(STORE_BANK_TX).put(txData);
+        return transactionDone2(transaction, "saveTransaction");
       },
       deleteTransaction: async (id) => {
         const db = await openDB2();
         const transaction = db.transaction(STORE_BANK_TX, "readwrite");
         transaction.objectStore(STORE_BANK_TX).delete(id);
+        return transactionDone2(transaction, "deleteTransaction");
       },
       // --- Songs (Songwriting App) ---
       getAllSongs: async () => {
@@ -12051,6 +12748,7 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_SONGS, "readwrite");
         transaction.objectStore(STORE_SONGS).delete(id);
+        return transactionDone2(transaction, "deleteSong");
       },
       // --- Guidebook (攻略本) ---
       getAllGuidebookSessions: async () => {
@@ -12068,11 +12766,13 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_GUIDEBOOK, "readwrite");
         transaction.objectStore(STORE_GUIDEBOOK).put(session2);
+        return transactionDone2(transaction, "saveGuidebookSession");
       },
       deleteGuidebookSession: async (id) => {
         const db = await openDB2();
         const transaction = db.transaction(STORE_GUIDEBOOK, "readwrite");
         transaction.objectStore(STORE_GUIDEBOOK).delete(id);
+        return transactionDone2(transaction, "deleteGuidebookSession");
       },
       // ── LifeSim (模拟人生) ────────────────────────────────────
       getLifeSimState: async () => {
@@ -12098,6 +12798,7 @@ var init_db = __esm({
         const db = await openDB2();
         const transaction = db.transaction(STORE_LIFE_SIM, "readwrite");
         transaction.objectStore(STORE_LIFE_SIM).clear();
+        return transactionDone2(transaction, "clearLifeSimState");
       },
       getRawStoreData: async (storeName) => {
         const db = await openDB2();
@@ -12192,7 +12893,7 @@ var init_db = __esm({
             req.onerror = () => resolve([]);
           });
         };
-        const [characters, characterGroups, messages2, themes, emojis, emojiCategories, assets, galleryImages, userProfiles, diaries, tasks, anniversaries, roomTodos, roomNotes, groups, journalStickers, socialPosts, courses, games, worldbooks, storyTheaters, storyTheaterPresets, storyTheaterMasks, novels, bankTx, bankData, xhsActivities, xhsOwnedPosts, xhsStockImages, songs, quizzes, guidebookSessions, scheduledMessages, lifeSimStates, handbooks, trackers, trackerEntries, hotNewsSnapshots, vrNovels, vrAnnotations, customCreatorParts, vrMusic, vrGuestbook, vrScripts, vrStagedPlays, vrPresets, vrLetters, vrSettings, worlds, worldEpisodes, lifeRecords, medPlans, lifeRecordSettings, charWallets, walletTx, charHomes, jobSessions, jobPositions, jobNotes, jobResumes, jobProfiles, workoutRoutines] = await Promise.all([
+        const [characters, characterGroups, messages2, themes, emojis, emojiCategories, assets, galleryImages, userProfiles, diaries, tasks, anniversaries, roomTodos, roomNotes, groups, journalStickers, socialPosts, courses, games, worldbooks, storyTheaters, storyTheaterPresets, storyTheaterMasks, novels, bankTx, bankData, xhsActivities, xhsOwnedPosts, xhsStockImages, songs, quizzes, guidebookSessions, scheduledMessages, lifeSimStates, handbooks, trackers, trackerEntries, hotNewsSnapshots, vrNovels, vrAnnotations, customCreatorParts, vrMusic, vrGuestbook, vrScripts, vrStagedPlays, vrPresets, vrLetters, vrSettings, worlds, worldEpisodes, lifeRecords, medPlans, lifeRecordSettings, charWallets, walletTx, charHomes, jobSessions, jobPositions, jobNotes, jobResumes, jobProfiles, customApps, customAppData, workoutRoutines] = await Promise.all([
           getAllFromStore(STORE_CHARACTERS),
           getAllFromStore(STORE_CHAR_GROUPS),
           getAllFromStore(STORE_MESSAGES2),
@@ -12254,6 +12955,8 @@ var init_db = __esm({
           getAllFromStore(STORE_JOB_NOTES),
           getAllFromStore(STORE_JOB_RESUMES),
           getAllFromStore(STORE_JOB_PROFILE),
+          getAllFromStore(STORE_CUSTOM_APPS),
+          getAllFromStore(STORE_CUSTOM_APP_DATA),
           getAllFromStore(STORE_WORKOUT_ROUTINES)
         ]);
         const userProfile = userProfiles.length > 0 ? { ...userProfiles[0] } : void 0;
@@ -12328,6 +13031,8 @@ var init_db = __esm({
           // 信号坠落处本机记录（句子归属「你·角色」+ 反复用清单，存 localStorage）
           worlds,
           worldEpisodes,
+          customApps,
+          customAppData,
           worldHomeLocal: exportWorldHomeLocal(),
           // 家园本机配置：全局 API + 文风收藏（存 localStorage）
           luckinLocal: exportLuckinLocal(),
@@ -12372,6 +13077,7 @@ var init_db = __esm({
           STORE_JOB_POSITIONS,
           STORE_JOB_NOTES,
           STORE_JOB_RESUMES,
+          STORE_JOB_PROFILE,
           STORE_GROUPS,
           STORE_JOURNAL_STICKERS,
           STORE_SOCIAL_POSTS,
@@ -12423,7 +13129,9 @@ var init_db = __esm({
           "digest_reports",
           "memory_batches",
           "pixel_home_assets",
-          "pixel_home_layouts"
+          "pixel_home_layouts",
+          STORE_CUSTOM_APPS,
+          STORE_CUSTOM_APP_DATA
         ].filter((name) => db.objectStoreNames.contains(name));
         const hasStore = (storeName) => availableStores.includes(storeName);
         const waitForTransaction = (tx) => new Promise((resolve, reject) => {
@@ -12547,6 +13255,9 @@ var init_db = __esm({
           data.mcdLocal !== void 0,
           data.pixelHomeAssets !== void 0,
           data.pixelHomeLayouts !== void 0,
+          !mediaOnly && data.customApps !== void 0,
+          !mediaOnly && data.customAppData !== void 0,
+          data.customAppIcons !== void 0,
           data.userProfile !== void 0,
           data.bankState !== void 0 || data.bankDollhouse !== void 0
         ];
@@ -13187,6 +13898,34 @@ var init_db = __esm({
           await clearAndAdd("pixel_home_layouts", data.pixelHomeLayouts, "\u50CF\u7D20\u5C0F\u5C4B\u5E03\u5C40", false);
           data.pixelHomeLayouts = void 0;
         }, data.pixelHomeLayouts?.length || 0);
+        let droppedCustomAppIds = /* @__PURE__ */ new Set();
+        await runSection("\u81EA\u5B9A\u4E49 App", !mediaOnly && data.customApps !== void 0, async () => {
+          const rows = await loaded(data.customApps);
+          if (Array.isArray(rows)) {
+            const { apps, droppedIds } = sanitizeRestoredCustomApps(rows);
+            droppedCustomAppIds = droppedIds;
+            await clearAndAdd(STORE_CUSTOM_APPS, apps, "\u81EA\u5B9A\u4E49 App", true);
+          }
+          data.customApps = void 0;
+        }, data.customApps?.length || 0);
+        await runSection("\u81EA\u5B9A\u4E49 App \u6570\u636E", !mediaOnly && data.customAppData !== void 0, async () => {
+          const rows = await loaded(data.customAppData);
+          await clearAndAdd(STORE_CUSTOM_APP_DATA, Array.isArray(rows) ? rows.filter((row) => !droppedCustomAppIds.has(row?.appId)) : rows, "\u81EA\u5B9A\u4E49 App \u6570\u636E", false);
+          data.customAppData = void 0;
+        }, data.customAppData?.length || 0);
+        await runSection("\u81EA\u5B9A\u4E49 App \u56FE\u6807", data.customAppIcons !== void 0, async () => {
+          const icons = (await loaded(data.customAppIcons) || []).filter((item) => typeof item?.id === "string" && typeof item.icon === "string");
+          if (hasStore(STORE_CUSTOM_APPS) && icons.length) {
+            await beforeWrite(icons, "\u81EA\u5B9A\u4E49 App \u56FE\u6807", true);
+            const iconById = new Map(icons.map((item) => [item.id, item]));
+            const patched = (await getAllFromStore(STORE_CUSTOM_APPS)).filter((app) => iconById.has(app.id)).map((app) => {
+              const { icon, packageIcon } = iconById.get(app.id);
+              return { ...app, icon, ...typeof packageIcon === "string" ? { packageIcon } : {} };
+            });
+            await putItems(STORE_CUSTOM_APPS, patched, "\u81EA\u5B9A\u4E49 App \u56FE\u6807", false);
+          }
+          data.customAppIcons = void 0;
+        }, data.customAppIcons?.length || 0);
         await runSection("\u7528\u6237\u8D44\u6599", data.userProfile !== void 0, async () => {
           if (!hasStore(STORE_USER)) return;
           await beforeWrite(data.userProfile, "\u7528\u6237\u8D44\u6599", true);
@@ -13202,6 +13941,11 @@ var init_db = __esm({
           if (!hasStore(STORE_BANK_DATA)) return;
           await beforeWrite([data.bankState, data.bankDollhouse], "\u94F6\u884C\u72B6\u6001", true);
           await withStore(STORE_BANK_DATA, (store) => {
+            if (mediaOnly) {
+              if (data.bankState) restoreBankMedia(store, { ...data.bankState, id: "main_state" });
+              if (data.bankDollhouse) restoreBankMedia(store, { id: "dollhouse_state", data: data.bankDollhouse });
+              return;
+            }
             store.clear();
             if (data.bankState) {
               store.put({ ...data.bankState, id: "main_state" });
@@ -13746,6 +14490,9 @@ init_define_import_meta_env();
 // apps/room3d/starterRooms.js
 init_define_import_meta_env();
 
+// utils/scheduleFeature.ts
+init_define_import_meta_env();
+
 // utils/homeSchedule.ts
 function describeHomeScheduleRooms(rooms) {
   return JSON.stringify(rooms.map(({ id, name, level }) => ({ id, name, floor: level + 1 })));
@@ -13753,11 +14500,11 @@ function describeHomeScheduleRooms(rooms) {
 
 // utils/scheduleInjection.ts
 function getFlowNarrativeKey(hour) {
+  if (hour < 5) return "preDawn";
   if (hour < 12) return "morning";
   if (hour < 18) return "afternoon";
   return "evening";
 }
-var PRE_DAWN_END_HOUR = 5;
 var resolveScheduleSlots = (schedule2, now) => {
   if (!schedule2?.slots?.length) return { current: null, next: null };
   const currentMinutes = now.getHours() * 60 + now.getMinutes();
@@ -13782,7 +14529,7 @@ var buildScheduleInjection = (schedule2, evolvedNarrative, now = /* @__PURE__ */
   const { current: currentSlot, next: nextSlot } = resolveScheduleSlots(schedule2, now);
   const withClock = options2.includeClock !== false;
   const withTime = (text5, startTime) => withClock ? `${text5}\uFF08${startTime}\uFF09` : text5;
-  const isPreDawnCarryOver = !currentSlot && now.getHours() < PRE_DAWN_END_HOUR;
+  const period = getFlowNarrativeKey(now.getHours());
   let slotHeader = "";
   if (currentSlot) {
     slotHeader = withClock ? `\u5F53\u524D\u65F6\u6BB5\uFF1A${currentSlot.startTime} \u4F60\u6B63\u5728${currentSlot.activity}` : `\u5F53\u524D\u65F6\u6BB5\uFF1A\u4F60\u6B63\u5728${currentSlot.activity}`;
@@ -13794,19 +14541,11 @@ var buildScheduleInjection = (schedule2, evolvedNarrative, now = /* @__PURE__ */
     }
     slotHeader += "\n";
   } else if (nextSlot) {
-    slotHeader = isPreDawnCarryOver ? `\u591C\u6DF1\u4E86\uFF0C\u4ECA\u5929\u7684\u5B89\u6392\u8FD8\u6CA1\u5F00\u59CB\uFF0C\u6700\u65E9\u7684\u4E00\u4EF6\u662F${withTime(nextSlot.activity, nextSlot.startTime)}
+    slotHeader = period === "preDawn" ? `\u591C\u6DF1\u4E86\uFF0C\u4ECA\u5929\u7684\u5B89\u6392\u8FD8\u6CA1\u5F00\u59CB\uFF0C\u6700\u65E9\u7684\u4E00\u4EF6\u662F${withTime(nextSlot.activity, nextSlot.startTime)}
 ` : `\u4ECA\u5929\u8FD8\u6CA1\u5F00\u59CB\u6D3B\u52A8\uFF0C\u7A0D\u540E\u5148${withTime(nextSlot.activity, nextSlot.startTime)}
 `;
   }
-  let narrative = "";
-  if (evolvedNarrative) {
-    narrative = evolvedNarrative;
-  } else if (schedule2.flowNarrative && Object.keys(schedule2.flowNarrative).length > 0) {
-    const key = isPreDawnCarryOver ? "evening" : getFlowNarrativeKey(now.getHours());
-    narrative = schedule2.flowNarrative[key] || schedule2.flowNarrative["evening"] || schedule2.flowNarrative["afternoon"] || schedule2.flowNarrative["morning"] || "";
-  } else if (currentSlot?.innerThought) {
-    narrative = currentSlot.innerThought;
-  }
+  const narrative = evolvedNarrative || schedule2.flowNarrative?.[period] || currentSlot?.innerThought;
   const preamble = `\u6B64\u523B\u4F60\u7684\u5FC3\u4E2D\u76D8\u65CB\u7740\u8FD9\u4E9B\u60F3\u6CD5\u2026\u2026
 `;
   const footnote = `
@@ -13822,6 +14561,7 @@ var buildScheduleInjection = (schedule2, evolvedNarrative, now = /* @__PURE__ */
     });
     out += `\u4F60\u4ECA\u5929\u7684\u5B8C\u6574\u65E5\u7A0B\uFF1A
 ${rows.join("\n")}
+\u8FD8\u6CA1\u5230\u7684\u5B89\u6392\u53EA\u80FD\u5F53\u4F5C\u8BA1\u5212\u3002
 `;
   }
   out += slotHeader;
@@ -15015,42 +15755,12 @@ function readStopPhotos(value) {
   return { photos };
 }
 
-// utils/voyage/reviewDates.ts
+// utils/voyage/calendarDay.ts
 init_define_import_meta_env();
-function itineraryCalendarDays(itinerary) {
-  return Math.max(...allVoyageStops(itinerary).map((stop) => {
-    const [hours, minutes] = stop.startLocal.split(":").map(Number);
-    const finalMinute = hours * 60 + minutes + stop.durationMinutes - 1;
-    return stop.day + Math.floor(finalMinute / 1440);
-  }));
-}
-function voyageOptionAvailableOn(option, startDate) {
-  const firstDay = calendarDay(startDate);
-  return Number.isFinite(firstDay) && option.stops.every((stop) => !stop.availableOn || stop.availableOn.some((date) => calendarDay(date) === firstDay + stop.day - 1));
-}
 function calendarDay(value) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return NaN;
   const midnight = Date.parse(value + "T00:00:00Z");
   return Number.isFinite(midnight) && new Date(midnight).toISOString().slice(0, 10) === value ? midnight / 864e5 : NaN;
-}
-function reviewCalendarContext(itinerary) {
-  const restricted = itinerary.stops.filter((stop) => stop.availableOn?.length);
-  const span = "\u8986\u76D6 " + itineraryCalendarDays(itinerary) + " \u4E2A\u5F53\u5730\u65E5\u5386\u65E5\u3002";
-  if (!restricted.length) return span;
-  const starts = restricted.map((stop) => new Set(stop.availableOn.map((date) => calendarDay(date) - stop.day + 1)));
-  const common = [...starts[0]].filter((day) => starts.every((window2) => window2.has(day))).sort((a, b) => a - b);
-  return span + (common.length ? "\u53EF\u9009\u51FA\u53D1\u65E5\uFF1A" + common.map((day) => new Date(day * 864e5).toISOString().slice(0, 10)).join("\u3001") + "\u3002" : "\u76EE\u524D\u6CA1\u6709\u540C\u65F6\u7B26\u5408\u5F00\u653E\u65E5\u7684\u65E5\u671F\uFF0C\u8BF7\u5411\u7B56\u5212\u63D0\u51FA\u8C03\u6574\u3002");
-}
-function readTravelDates(startDate, endDate, itinerary) {
-  const firstDay = calendarDay(startDate);
-  const days = calendarDay(endDate) - firstDay + 1;
-  if (typeof startDate !== "string" || typeof endDate !== "string" || !Number.isFinite(days) || days < itineraryCalendarDays(itinerary))
-    throw new Error("\u8BF7\u89D2\u8272\u786E\u8BA4\u6709\u6548\u7684\u51FA\u53D1\u548C\u7ED3\u675F\u65E5\u671F\uFF0C\u8986\u76D6\u5B8C\u6574\u884C\u7A0B\u3002");
-  for (const stop of itinerary.stops) {
-    if (stop.availableOn && !stop.availableOn.some((date) => calendarDay(date) === firstDay + stop.day - 1))
-      throw new Error("\u7B2C " + stop.day + " \u5929\u7684\u5230\u8BBF\u65E5\u6CA1\u6709\u5DF2\u6838\u5B9E\u7684\u573A\u6B21\uFF0C\u8BF7\u53E6\u9009\u65E5\u671F\u6216\u63D0\u51FA\u4FEE\u6539\u3002");
-  }
-  return { startDate, endDate, timeZone: itinerary.timeZone };
 }
 
 // utils/voyage/itinerary.ts
@@ -15305,6 +16015,39 @@ function voyageRejoinOption(route, index2, selections) {
 }
 function voyageSelections(receipts) {
   return new Map(receipts.flatMap((entry) => entry.branchChoice ? [[entry.stopIndex, entry.branchChoice]] : []));
+}
+
+// utils/voyage/reviewDates.ts
+init_define_import_meta_env();
+function itineraryCalendarDays(itinerary) {
+  return Math.max(...allVoyageStops(itinerary).map((stop) => {
+    const [hours, minutes] = stop.startLocal.split(":").map(Number);
+    const finalMinute = hours * 60 + minutes + stop.durationMinutes - 1;
+    return stop.day + Math.floor(finalMinute / 1440);
+  }));
+}
+function voyageOptionAvailableOn(option, startDate) {
+  const firstDay = calendarDay(startDate);
+  return Number.isFinite(firstDay) && option.stops.every((stop) => !stop.availableOn || stop.availableOn.some((date) => calendarDay(date) === firstDay + stop.day - 1));
+}
+function reviewCalendarContext(itinerary) {
+  const restricted = itinerary.stops.filter((stop) => stop.availableOn?.length);
+  const span = "\u8986\u76D6 " + itineraryCalendarDays(itinerary) + " \u4E2A\u5F53\u5730\u65E5\u5386\u65E5\u3002";
+  if (!restricted.length) return span;
+  const starts = restricted.map((stop) => new Set(stop.availableOn.map((date) => calendarDay(date) - stop.day + 1)));
+  const common = [...starts[0]].filter((day) => starts.every((window2) => window2.has(day))).sort((a, b) => a - b);
+  return span + (common.length ? "\u53EF\u9009\u51FA\u53D1\u65E5\uFF1A" + common.map((day) => new Date(day * 864e5).toISOString().slice(0, 10)).join("\u3001") + "\u3002" : "\u76EE\u524D\u6CA1\u6709\u540C\u65F6\u7B26\u5408\u5F00\u653E\u65E5\u7684\u65E5\u671F\uFF0C\u8BF7\u5411\u7B56\u5212\u63D0\u51FA\u8C03\u6574\u3002");
+}
+function readTravelDates(startDate, endDate, itinerary) {
+  const firstDay = calendarDay(startDate);
+  const days = calendarDay(endDate) - firstDay + 1;
+  if (typeof startDate !== "string" || typeof endDate !== "string" || !Number.isFinite(days) || days < itineraryCalendarDays(itinerary))
+    throw new Error("\u8BF7\u89D2\u8272\u786E\u8BA4\u6709\u6548\u7684\u51FA\u53D1\u548C\u7ED3\u675F\u65E5\u671F\uFF0C\u8986\u76D6\u5B8C\u6574\u884C\u7A0B\u3002");
+  for (const stop of itinerary.stops) {
+    if (stop.availableOn && !stop.availableOn.some((date) => calendarDay(date) === firstDay + stop.day - 1))
+      throw new Error("\u7B2C " + stop.day + " \u5929\u7684\u5230\u8BBF\u65E5\u6CA1\u6709\u5DF2\u6838\u5B9E\u7684\u573A\u6B21\uFF0C\u8BF7\u53E6\u9009\u65E5\u671F\u6216\u63D0\u51FA\u4FEE\u6539\u3002");
+  }
+  return { startDate, endDate, timeZone: itinerary.timeZone };
 }
 
 // utils/voyage/execution.ts
@@ -15728,6 +16471,58 @@ async function resolveSullyCloudOwnership(input) {
 
 // worker/amsg/src/voyageFire.ts
 init_define_import_meta_env();
+
+// worker/amsg/src/voyageBookings.ts
+init_define_import_meta_env();
+var VOYAGE_BOOKING_KIND = "voyage-bookings";
+async function continuationReady(ctx, charId, id, parent) {
+  if (!parent) return true;
+  if (!isVoyageJobId(parent)) return false;
+  const rows = await ctx.readState(voyageRunNamespace(charId, parent));
+  const handoff = rows.find((r) => /^handoff:\d+$/.test(r.key));
+  return !!handoff && JSON.parse(await unpackStateValue(handoff.value)).jobId === id;
+}
+async function bookStations(ctx, job, cursor) {
+  await ctx.scheduleTask({
+    uuid: await voyageAdjustedUuid(job.jobId, cursor, -1e4),
+    firstSendTime: new Date(Date.now() + 65e3).toISOString(),
+    tzId: job.timeZone,
+    recurrenceType: "none",
+    messageType: "auto",
+    messageSubtype: AMSG_BACKGROUND_JOB_SUBTYPE,
+    metadata: { amsgKind: VOYAGE_BOOKING_KIND, amsgJobId: job.jobId, charId: job.charId, cursor }
+  });
+}
+var voyageBookingHandler = {
+  async beforeFire({ ctx, charId, taskMeta }) {
+    const id = taskMeta.amsgJobId, cursor = taskMeta.cursor;
+    if (!isVoyageJobId(id) || typeof cursor !== "number" || !Number.isInteger(cursor) || cursor < 0) return { skip: true, reason: "invalid-booking" };
+    const rows = await ctx.readState(voyageRunNamespace(charId, id));
+    const plan = rows.find((r) => r.key === "plan")?.value;
+    if (!plan || rows.some((r) => r.key === "cancelled" || r.key.startsWith("handoff:"))) return { skip: true, reason: "closed-booking" };
+    const job = parseVoyageExecutionJob(await unpackStateValue(plan));
+    if (!job || job.charId !== charId || job.jobId !== id) throw new Error("\u627E\u4E0D\u5230\u8981\u5B89\u6392\u7684\u540E\u7EED\u884C\u7A0B\u3002");
+    if (!await continuationReady(ctx, charId, id, rows.find((r) => r.key === "prepared-for")?.value))
+      return { skip: true, reason: "booking-not-selected" };
+    const slots = voyageRegistrationStops(job);
+    const slot = slots[cursor];
+    if (!slot) return { skip: true, reason: "booking-complete" };
+    await ctx.scheduleTask({
+      uuid: slot.uuid,
+      firstSendTime: new Date(Math.max(Date.now() + 65e3, slot.firstSendTime)).toISOString(),
+      tzId: job.timeZone,
+      recurrenceType: "none",
+      messageType: "auto",
+      messageSubtype: AMSG_BACKGROUND_JOB_SUBTYPE,
+      metadata: { amsgKind: VOYAGE_STOP_KIND, amsgJobId: id, charId, voyageStopIndex: slot.stopIndex, ...slot.voyageWakeAt && { voyageWakeAt: slot.voyageWakeAt } }
+    });
+    if (cursor + 1 < slots.length) await bookStations(ctx, job, cursor + 1);
+    return { skip: true, reason: "voyage-booked" };
+  },
+  async llmOutput() {
+    return { decision: "skip-push", reason: "voyage-booked" };
+  }
+};
 
 // utils/amsgFireSchedule.ts
 init_define_import_meta_env();
@@ -17258,6 +18053,7 @@ async function station(ctx, charId, meta, now) {
   const rows = await ctx.readState(ns);
   const values = new Map(rows.map((r) => [r.key, r.value]));
   if (!values.get("plan") || values.get("cancelled") || rows.some((row) => row.key.startsWith("handoff:"))) return null;
+  if (!await continuationReady(ctx, charId, id, values.get("prepared-for"))) return null;
   const job = parseVoyageExecutionJob(await unpackStateValue(values.get("plan")));
   if (!job || job.jobId !== id || job.charId !== charId || i > voyageStationCount(job)) return null;
   if (values.has("wish_desk")) {
@@ -17642,48 +18438,62 @@ async function ensureVoyageReceiptFence(db) {
 // worker/amsg/src/voyageRevision.ts
 init_define_import_meta_env();
 
-// worker/amsg/src/voyageBookings.ts
+// utils/voyage/revisionStops.ts
 init_define_import_meta_env();
-var VOYAGE_BOOKING_KIND = "voyage-bookings";
-async function bookStations(ctx, job, cursor) {
-  await ctx.scheduleTask({
-    uuid: await voyageAdjustedUuid(job.jobId, cursor, -1e4),
-    firstSendTime: new Date(Date.now() + 65e3).toISOString(),
-    tzId: job.timeZone,
-    recurrenceType: "none",
-    messageType: "auto",
-    messageSubtype: AMSG_BACKGROUND_JOB_SUBTYPE,
-    metadata: { amsgKind: VOYAGE_BOOKING_KIND, amsgJobId: job.jobId, charId: job.charId, cursor }
+function readRevisionStops(rows) {
+  if (!Array.isArray(rows) || !rows.length || rows.length > 48) throw new Error("\u8BF7\u9010\u7AD9\u6838\u5BF9\u539F\u884C\u7A0B\u7684\u53BB\u5411");
+  return rows.map((row) => {
+    if (!Number.isInteger(row?.stopIndex) || row.stopIndex < 0 || row.stopIndex >= 48 || row.to !== null && (!Number.isInteger(row.to) || row.to < 0 || row.to >= 48) || row.to === null && (typeof row.reason !== "string" || !row.reason.trim() || row.reason.length > 100))
+      throw new Error("\u6BCF\u7AD9\u987B\u6307\u5B9A\u65B0\u7AD9\u5E8F\u53F7\uFF0C\u53D6\u6D88\u65F6\u8BF7\u586B to=null \u5E76\u5199\u660E\u539F\u56E0");
+    return { stopIndex: row.stopIndex, to: row.to, ...row.to === null && { reason: row.reason.trim() } };
   });
 }
-var voyageBookingHandler = {
-  async beforeFire({ ctx, charId, taskMeta }) {
-    const id = taskMeta.amsgJobId, cursor = taskMeta.cursor;
-    if (!isVoyageJobId(id) || typeof cursor !== "number" || !Number.isInteger(cursor) || cursor < 0) return { skip: true, reason: "invalid-booking" };
-    const rows = await ctx.readState(voyageRunNamespace(charId, id));
-    const plan = rows.find((r) => r.key === "plan")?.value;
-    if (!plan || rows.some((r) => r.key === "cancelled" || r.key.startsWith("handoff:"))) return { skip: true, reason: "closed-booking" };
-    const job = parseVoyageExecutionJob(await unpackStateValue(plan));
-    if (!job || job.charId !== charId || job.jobId !== id) throw new Error("\u627E\u4E0D\u5230\u8981\u5B89\u6392\u7684\u540E\u7EED\u884C\u7A0B\u3002");
-    const slots = voyageRegistrationStops(job);
-    const slot = slots[cursor];
-    if (!slot) return { skip: true, reason: "booking-complete" };
-    await ctx.scheduleTask({
-      uuid: slot.uuid,
-      firstSendTime: new Date(Math.max(Date.now() + 65e3, slot.firstSendTime)).toISOString(),
-      tzId: job.timeZone,
-      recurrenceType: "none",
-      messageType: "auto",
-      messageSubtype: AMSG_BACKGROUND_JOB_SUBTYPE,
-      metadata: { amsgKind: VOYAGE_STOP_KIND, amsgJobId: id, charId, voyageStopIndex: slot.stopIndex, ...slot.voyageWakeAt && { voyageWakeAt: slot.voyageWakeAt } }
-    });
-    if (cursor + 1 < slots.length) await bookStations(ctx, job, cursor + 1);
-    return { skip: true, reason: "voyage-booked" };
-  },
-  async llmOutput() {
-    return { decision: "skip-push", reason: "voyage-booked" };
+function remainingStops(route, anchor, receipts) {
+  const choices = voyageSelections(receipts);
+  const completed = new Set(receipts.map((e) => e.stopIndex));
+  let offset = route.stops.length;
+  for (const branch of route.branches ?? []) for (const option of branch.options) {
+    if (anchor >= offset && anchor < offset + option.stops.length) choices.set(branch.atStop, option.id);
+    offset += option.stops.length;
   }
-};
+  const path = voyageRouteIndexes(route, choices);
+  if (anchor !== -1 && !path.includes(anchor)) throw new Error("\u63D0\u51FA\u5FC3\u613F\u7684\u7AD9\u70B9\u4E0E\u5DF2\u9009\u8DEF\u7EBF\u4E0D\u7B26");
+  return path.slice(path.indexOf(anchor) + 1).filter((i) => !completed.has(i)).map((stopIndex) => ({
+    ...voyageRouteStop(route, stopIndex, choices),
+    stopIndex
+  }));
+}
+function checkRevision(remaining, next, changes = []) {
+  const used = /* @__PURE__ */ new Set();
+  const byId = /* @__PURE__ */ new Map();
+  for (const row of changes) {
+    if (!remaining.some((s) => s.stopIndex === row.stopIndex) || byId.has(row.stopIndex) || row.to !== null && (!next[row.to] || used.has(row.to))) throw new Error("\u7AD9\u70B9\u5DF2\u8D70\u8FC7\u3001\u91CD\u590D\u6216\u8D85\u51FA\u8DEF\u7EBF\uFF0C\u8BF7\u91CD\u65B0\u6838\u5BF9\u4F59\u7A0B");
+    if (row.to !== null) used.add(row.to);
+    byId.set(row.stopIndex, row);
+  }
+  const missing = [];
+  for (const stop of remaining) {
+    if (byId.has(stop.stopIndex)) continue;
+    const to = next.findIndex((s, i) => !used.has(i) && s.place === stop.place);
+    if (to < 0) missing.push(stop);
+    else {
+      used.add(to);
+      byId.set(stop.stopIndex, { stopIndex: stop.stopIndex, to });
+    }
+  }
+  if (!changes.length && missing.length === 1 && missing[0] === remaining[0] && !used.has(0) && next.length === used.size + 1) {
+    byId.set(missing[0].stopIndex, { stopIndex: missing[0].stopIndex, to: 0 });
+  } else if (missing.length) {
+    throw new Error("\u8865\u7A3F\u9057\u6F0F\u4E86" + missing.map((s) => "\u7B2C" + s.day + "\u5929\u7684" + (s.reviewLabel || s.place)).join("\u3001") + "\u3002\u8BF7\u4FDD\u7559\u8FD9\u4E9B\u7AD9\uFF0C\u66FF\u6362\u6216\u53D6\u6D88\u8BF7\u5728 revisionStops \u9010\u7AD9\u6CE8\u660E\u3002");
+  }
+  return remaining.map((s) => {
+    const row = byId.get(s.stopIndex);
+    const from = "\u7B2C" + s.day + "\u5929 " + s.startLocal + " " + (s.reviewLabel || s.place);
+    if (row.to === null) return from + " \u53D6\u6D88\uFF0C" + row.reason;
+    const dest = next[row.to];
+    return from + " \u2192 \u7B2C" + dest.day + "\u5929 " + dest.startLocal + " " + (dest.reviewLabel || dest.place);
+  }).join("\n");
+}
 
 // utils/voyage/handoff.ts
 init_define_import_meta_env();
@@ -17729,7 +18539,7 @@ function parseDraft(value) {
     if (!itinerary || !isRecord(value.travelDates) || value.travelDates.timeZone !== itinerary.timeZone) throw error();
     travelDates = readTravelDates(value.travelDates.startDate, value.travelDates.endDate, itinerary);
   }
-  return { version: value.version, digest: value.digest, ...travelDates && { travelDates }, content: { destination, outline: letter, weather, alternatives: alternatives2, ...revisionBrief && { revisionBrief }, ...arrivalOnly && { arrivalOnly }, sources: links, ...itinerary && { itinerary } } };
+  return { version: value.version, digest: value.digest, ...travelDates && { travelDates }, content: { destination, outline: letter, weather, alternatives: alternatives2, ...revisionBrief && { revisionBrief }, ...value.content.revisionStops !== void 0 && { revisionStops: readRevisionStops(value.content.revisionStops) }, ...arrivalOnly && { arrivalOnly }, sources: links, ...itinerary && { itinerary } } };
 }
 var isDecision = (v) => v === "approve" || v === "return" || v === "later" || v === "decline";
 function readCharacterDecision(value, draft) {
@@ -17796,8 +18606,8 @@ function planSelfFunding(letter) {
   if (!estimate || estimate.currency !== proposal.currency) throw new Error("\u8BF7\u5148\u8BA9\u7B56\u5212\u8865\u9F50\u94B1\u5305\u5E01\u79CD\u7684\u5168\u7A0B\u9884\u8BA1\u5F00\u9500\u3002");
   const priceStop = (stop) => {
     const offers = stop.offers?.filter((offer) => {
-      const quote = quoteVoyageOffer(letter, offer, proposal.currency);
-      return quote && quote.converted > 0;
+      const quote2 = quoteVoyageOffer(letter, offer, proposal.currency);
+      return quote2 && quote2.converted > 0;
     });
     return stop.offers ? { ...stop, offers } : stop;
   };
@@ -17877,7 +18687,13 @@ async function startContinuation(ctx, box, handoff, pass) {
   });
   if (!next) throw new Error("\u540E\u7EED\u884C\u7A0B\u65E0\u6CD5\u767B\u8BB0\u3002");
   const ns = voyageRunNamespace(next.charId, next.jobId);
-  await ctx.writeState(ns, [{ key: "plan", value: await packStateValue(JSON.stringify(next)) }]);
+  await ctx.writeState(ns, [
+    { key: "plan", value: await packStateValue(JSON.stringify(next)) },
+    { key: "prepared-for", value: box.job.jobId }
+  ]);
+  const stored2 = (await ctx.readState(ns)).find((row) => row.key === "plan");
+  if (!stored2 || parseVoyageExecutionJob(await unpackStateValue(stored2.value))?.planDigest !== draft.digest)
+    throw new Error("\u540E\u7EED\u884C\u7A0B\u5C1A\u672A\u4FDD\u5B58\uFF0C\u539F\u884C\u7A0B\u7EE7\u7EED\u3002");
   await bookStations(ctx, next, 0);
 }
 async function receive(ctx, box, row, draft, roleText) {
@@ -17890,6 +18706,7 @@ async function receive(ctx, box, row, draft, roleText) {
     handoff = JSON.parse(await unpackStateValue(box.values.get(prior)));
     if (handoff.requestId !== row.requestId || handoff.draft.digest !== draft.digest) return;
   } else {
+    checkRevision(remainingStops(box.job, box.index, box.history), draft.content.itinerary.stops, draft.content.revisionStops);
     const revision = { version: draft.version, digest: draft.digest };
     if (voyageStopAt({ ...draft.travelDates, stops: draft.content.itinerary.stops }, 0) <= Date.now() + 13e4) {
       await request(box, "/travel-wish/review", { unavailable: { ...revision, kind: "missed_connection" } });
@@ -17914,13 +18731,16 @@ async function receive(ctx, box, row, draft, roleText) {
       roleText,
       ...self && { funding: { budget: self.required, currency: self.funding.currency } }
     };
+    await startContinuation(ctx, box, handoff, row.nextPass);
     const key = "handoff:" + box.history.length;
     await ctx.writeState(box.ns, [{ key, value: await packStateValue(JSON.stringify(handoff)) }]);
     const winner = (await ctx.readState(box.ns, { key })).find((r) => r.key === key);
     if (!winner || JSON.parse(await unpackStateValue(winner.value)).jobId !== handoff.jobId) return;
   }
-  if (typeof row.nextPass !== "string") throw new Error("\u5C1A\u672A\u53D6\u5F97\u540E\u7EED\u65C5\u884C\u7684\u5BC4\u4FE1\u51ED\u636E\u3002");
-  await startContinuation(ctx, box, handoff, row.nextPass);
+  if (prior) {
+    if (typeof row.nextPass !== "string") throw new Error("\u5C1A\u672A\u53D6\u5F97\u540E\u7EED\u65C5\u884C\u7684\u5BC4\u4FE1\u51ED\u636E\u3002");
+    await startContinuation(ctx, box, handoff, row.nextPass);
+  }
   const acknowledged = await request(box, "/travel-wish/review", { applied: { version: draft.version, digest: draft.digest } });
   if (acknowledged?.state === "approved") await ctx.writeState(box.ns, [{ key: "handoff-sent", value: handoff.jobId }]);
 }
@@ -17949,6 +18769,23 @@ var voyageRevisionHandler = {
     const suffix = box.index + ":" + draft.version + ":" + draft.digest;
     const deferred = row.state === "character_later";
     const deferredReply = deferred ? readCharacterDecision(row.characterReview, draft) : void 0;
+    let routeChanges = "";
+    if (![...box.values.keys()].some((key2) => key2.startsWith("handoff:"))) {
+      try {
+        routeChanges = checkRevision(remainingStops(box.job, box.index, box.history), draft.content.itinerary.stops, draft.content.revisionStops);
+      } catch (error) {
+        if (row.state === "approved") throw error;
+        const feedback = error.message.slice(0, 1e3);
+        await request(box, "/travel-wish/review", { decision: {
+          version: draft.version,
+          digest: draft.digest,
+          decision: "return",
+          feedback,
+          ...deferredReply && { previousFeedback: deferredReply.feedback }
+        } });
+        return quiet("voyage-revision-incomplete");
+      }
+    }
     const rawManual = box.values.get("reread-wish:" + suffix);
     const manual = rawManual ? JSON.parse(rawManual) : void 0;
     const manualNonce = manual && typeof manual.nonce === "string" && /^[a-f\d-]{36}$/i.test(manual.nonce) && manual.feedback === deferredReply?.feedback && box.values.get("reread-used:" + suffix) !== manual.nonce ? manual.nonce : void 0;
@@ -17982,6 +18819,9 @@ var voyageRevisionHandler = {
     }
     const constraints = [
       reviewCalendarContext(draft.content.itinerary),
+      draft.content.revisionBrief,
+      routeChanges,
+      draft.content.itinerary.estimatedBudget && "\u9884\u8BA1\u65C5\u8D39 " + draft.content.itinerary.estimatedBudget.amount + " " + draft.content.itinerary.estimatedBudget.currency,
       "\u76EE\u7684\u5730\u5F53\u5730\u65E5\u671F\u65F6\u95F4\uFF1A" + new Intl.DateTimeFormat("zh-CN", { timeZone: draft.content.itinerary.timeZone, dateStyle: "full", timeStyle: "short" }).format(ctx.now),
       "\u4F60\u63D0\u51FA\u7684\u613F\u671B\uFF1A" + box.wish,
       deferredReply?.feedback ?? row.previousCharacterFeedback,
@@ -18126,13 +18966,13 @@ function pickStaleStoppedReplyKeys(rows, nowMs = Date.now(), protectKey) {
   return [...stale];
 }
 
-// node_modules/.pnpm/@rei-standard+amsg-server@4_c4cb3ee2afa5374287e1c367a690888e/node_modules/@rei-standard/amsg-server/dist/cloudflare.mjs
+// node_modules/.pnpm/@rei-standard+amsg-server@4_86c92d6a6f99aa911858ddd3d6a1562c/node_modules/@rei-standard/amsg-server/dist/cloudflare.mjs
 init_define_import_meta_env();
 
-// node_modules/.pnpm/@rei-standard+amsg-server@4_c4cb3ee2afa5374287e1c367a690888e/node_modules/@rei-standard/amsg-server/dist/chunk-L2KV2JUZ.mjs
+// node_modules/.pnpm/@rei-standard+amsg-server@4_86c92d6a6f99aa911858ddd3d6a1562c/node_modules/@rei-standard/amsg-server/dist/chunk-QET334UA.mjs
 init_define_import_meta_env();
 
-// node_modules/.pnpm/@rei-standard+amsg-server@4_c4cb3ee2afa5374287e1c367a690888e/node_modules/@rei-standard/amsg-server/dist/chunk-R2CRPRKR.mjs
+// node_modules/.pnpm/@rei-standard+amsg-server@4_86c92d6a6f99aa911858ddd3d6a1562c/node_modules/@rei-standard/amsg-server/dist/chunk-R2CRPRKR.mjs
 init_define_import_meta_env();
 var CLEANUP_BATCH_LIMIT = 100;
 var UPDATABLE_COLUMNS = /* @__PURE__ */ new Set([
@@ -18153,7 +18993,7 @@ var UPDATABLE_COLUMNS = /* @__PURE__ */ new Set([
 var TASK_DELIVERY_COLUMNS = "id, user_id, uuid, encrypted_payload, message_type, next_send_at, retry_after, status, retry_count";
 var TASK_DETAIL_COLUMNS = "id, user_id, uuid, encrypted_payload, message_type, next_send_at, status, retry_count, last_error, created_at, updated_at";
 
-// node_modules/.pnpm/@rei-standard+amsg-shared@0.5.0-next.2/node_modules/@rei-standard/amsg-shared/dist/index.mjs
+// node_modules/.pnpm/@rei-standard+amsg-shared@0.5.0/node_modules/@rei-standard/amsg-shared/dist/index.mjs
 init_define_import_meta_env();
 var TEXT_ENCODER = new TextEncoder();
 var TEXT_DECODER = new TextDecoder("utf-8", { fatal: false });
@@ -19438,7 +20278,7 @@ function stringifyDecisionForError(value) {
   }
 }
 
-// node_modules/.pnpm/@rei-standard+amsg-server@4_c4cb3ee2afa5374287e1c367a690888e/node_modules/@rei-standard/amsg-server/dist/chunk-L2KV2JUZ.mjs
+// node_modules/.pnpm/@rei-standard+amsg-server@4_86c92d6a6f99aa911858ddd3d6a1562c/node_modules/@rei-standard/amsg-server/dist/chunk-QET334UA.mjs
 var DAY_MS2 = 24 * 60 * 60 * 1e3;
 var MAX_LISTED_SKIPPED_OCCURRENCES = 32;
 var MAX_ADJUST_STEPS = 32;
@@ -27147,7 +27987,7 @@ function createClientStateNamespacesHandler(ctx) {
   }
   return { GET };
 }
-var SERVER_VERSION = true ? "4.0.0-next.9" : "0.0.0-dev";
+var SERVER_VERSION = true ? "4.0.0" : "0.0.0-dev";
 var SERVER_FEATURES = Object.freeze([
   "client-state",
   "client-state-chunking",
@@ -29060,6 +29900,14 @@ init_define_import_meta_env();
 // worker/amsg/src/classifier.ts
 init_define_import_meta_env();
 
+// utils/jobTags.ts
+init_define_import_meta_env();
+var jobTag = /\[\[JOB_(?:SCOPE|VIEW|SEARCH|NOTE_READ|SET|EDIT|UPDATE|ROUND|INTERVIEW|WAITING|DEL|NOTE|NOTE_EDIT|NOTE_DEL|EDGE_ADD|EDGE_DEL|GAP_ADD|GAP_DEL|DIRECTION)(?::[^\]]*)?\]\]/g;
+function isJobTag(text5) {
+  const match = text5.match(jobTag);
+  return match?.length === 1 && match[0] === text5 && !text5.slice(2).includes("[[");
+}
+
 // utils/sanitize.ts
 init_define_import_meta_env();
 
@@ -29143,107 +29991,14 @@ function extractFriendFeedReplyTags(raw2, namespace = "FRIEND_FEED_REPLY") {
   return { text: text5 + raw2.slice(cursor), actions };
 }
 
-// node_modules/.pnpm/@rei-standard+amsg-instant@0.12.0-next.1/node_modules/@rei-standard/amsg-instant/dist/index.mjs
+// node_modules/.pnpm/@rei-standard+amsg-instant@0.12.0/node_modules/@rei-standard/amsg-instant/dist/index.mjs
 init_define_import_meta_env();
-
-// node_modules/.pnpm/@rei-standard+amsg-shared@0.5.0-next.1/node_modules/@rei-standard/amsg-shared/dist/index.mjs
-init_define_import_meta_env();
-var TEXT_ENCODER2 = new TextEncoder();
-var TEXT_DECODER2 = new TextDecoder("utf-8", { fatal: false });
-function utf83(str) {
-  return TEXT_ENCODER2.encode(String(str));
-}
-var LLM_MESSAGES_ERROR2 = Object.freeze({
-  MESSAGES_NOT_ARRAY: "MESSAGES_NOT_ARRAY",
-  MESSAGE_NOT_OBJECT: "MESSAGE_NOT_OBJECT",
-  INVALID_ROLE: "INVALID_ROLE",
-  TOOL_CALL_MALFORMED: "TOOL_CALL_MALFORMED",
-  TOOL_CONTENT_INVALID: "TOOL_CONTENT_INVALID",
-  TOOL_CALL_ID_MISSING: "TOOL_CALL_ID_MISSING",
-  CONTENT_EMPTY_STRING: "CONTENT_EMPTY_STRING",
-  CONTENT_EMPTY_ARRAY: "CONTENT_EMPTY_ARRAY",
-  CONTENT_INVALID_TYPE: "CONTENT_INVALID_TYPE"
-});
-var UPSTREAM_ERROR_BODY_MAX_BYTES2 = 16 * 1024;
-var KEY_INFO_PREFIX2 = utf83("WebPush: info\0");
-var CEK_INFO2 = utf83("Content-Encoding: aes128gcm\0");
-var NONCE_INFO2 = utf83("Content-Encoding: nonce\0");
-var VAPID_TOKEN_LIFETIME2 = 12 * 3600;
-var VAPID_MAX_TOKEN_LIFETIME2 = 24 * 3600;
-var RESPONSE_BODY_MAX_BYTES2 = 16 * 1024;
-var REI_SW_EVENT2 = Object.freeze({
-  CONTENT_RECEIVED: "rei-amsg-content-received",
-  REASONING_RECEIVED: "rei-amsg-reasoning-received",
-  TOOL_REQUEST_RECEIVED: "rei-amsg-tool-request-received",
-  ERROR_RECEIVED: "rei-amsg-error-received",
-  /** 宿主自定义的一条结果（`messageKind: 'result'`），不是聊天内容。 */
-  RESULT_RECEIVED: "rei-amsg-result-received",
-  MULTIPART_EXPIRED: "rei-amsg-multipart-expired",
-  UNKNOWN_RECEIVED: "rei-amsg-unknown-received"
-});
-var MULTIPART_FAILURE_REASON2 = Object.freeze({
-  /** TTL 到期仍未收齐，或收到的分片本身已经过期。 */
-  TTL_EXPIRED: "ttl-expired",
-  /** 分片信封不合规：version / encoding 对不上、index 越界、chunk 不是合法 base64url。 */
-  INVALID_CHUNK: "invalid-chunk",
-  /** 同一个 id 的分片报了不一样的 total / encoding，已收的部分拼不回去。 */
-  CHUNK_CONFLICT: "chunk-conflict",
-  /** 累计字节数超过 maxTotalBytes。 */
-  SIZE_LIMIT_EXCEEDED: "size-limit-exceeded",
-  /** 收齐了但拼不回原 payload（缺片、超限、JSON 解不开）。 */
-  RESTORE_FAILED: "restore-failed",
-  /** 分片仓库（IndexedDB）读写失败。 */
-  STORAGE_FAILED: "storage-failed",
-  /** 接收端把 multipart 关了（`multipart.enabled === false`），分片没法重组。 */
-  DISABLED: "disabled"
-});
-var REI_SW_MESSAGE_TYPE2 = Object.freeze({
-  ENQUEUE_REQUEST: "REI_ENQUEUE_REQUEST",
-  DELIVER: "REI_AMSG_DELIVER",
-  FLUSH_QUEUE: "REI_FLUSH_QUEUE",
-  /**
-   * 入队的点对点回执：谁发的 ENQUEUE_REQUEST 就回给谁一条，一次一条。
-   * 没转 MessagePort 过来时会落到全局的 `navigator.serviceWorker` message
-   * 监听器上。
-   */
-  QUEUE_RESULT: "REI_QUEUE_RESULT",
-  /**
-   * 队列请求被永久拒绝、即将从队列里删掉时广播给所有窗口的一条。
-   *
-   * 跟 QUEUE_RESULT 分开是因为两者的收信人不是一回事：这条是广播，可能来自后台
-   * `sync` 冲刷、说的也可能是另一条八竿子打不着的旧请求。共用一个 type 的话，
-   * 页面等自己那条入队回执时会先收到这一条、当成自己的结果处理。
-   */
-  QUEUE_DROPPED: "REI_QUEUE_DROPPED"
-});
-var REI_AMSG_DELIVER_MESSAGE_TYPE2 = REI_SW_MESSAGE_TYPE2.DELIVER;
-var MESSAGE_KIND2 = Object.freeze({
-  CONTENT: "content",
-  REASONING: "reasoning",
-  TOOL_REQUEST: "tool_request",
-  ERROR: "error",
-  RESULT: "result"
-});
-var MESSAGE_TYPE2 = Object.freeze({
-  INSTANT: "instant",
-  FIXED: "fixed",
-  PROMPTED: "prompted",
-  AUTO: "auto"
-});
-var PUSH_SOURCE2 = Object.freeze({
-  INSTANT: "instant",
-  SCHEDULED: "scheduled"
-});
-var REASONING_CHUNK_ENCODER2 = new TextEncoder();
-var REASONING_CHUNK_DECODER2 = new TextDecoder("utf-8", { fatal: true });
-
-// node_modules/.pnpm/@rei-standard+amsg-instant@0.12.0-next.1/node_modules/@rei-standard/amsg-instant/dist/index.mjs
 var MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024;
 var WEB_PUSH_MAX_BODY_BYTES2 = 4096;
 var WEB_PUSH_ENCRYPTION_OVERHEAD_BYTES2 = 16 + 4 + 1 + 65 + 1 + 16;
 var MAX_PUSH_PAYLOAD_BYTES2 = WEB_PUSH_MAX_BODY_BYTES2 - WEB_PUSH_ENCRYPTION_OVERHEAD_BYTES2;
 var PROBE_BYTE_ENCODER = new TextEncoder();
-var LONGEST_MESSAGE_KIND = Object.values(MESSAGE_KIND2).reduce((longest, kind) => kind.length > longest.length ? kind : longest, "");
+var LONGEST_MESSAGE_KIND = Object.values(MESSAGE_KIND).reduce((longest, kind) => kind.length > longest.length ? kind : longest, "");
 var PUSH_PAYLOAD_BYTE_ENCODER = new TextEncoder();
 function segmentTextWithProtectedBlocks(text5, options2) {
   if (!text5) return [];
@@ -29952,6 +30707,11 @@ var DATA_TAGS = [
 ];
 var DATA_TOOL_NAMES = Object.freeze([...new Set(DATA_TAGS.map((spec) => spec.toolName))]);
 var SIDE_EFFECT_TAGS = [
+  { re: jobTag, toDirective: (m) => isJobTag(m[0]) ? { type: "job_action", tag: m[0] } : null },
+  {
+    re: /\[\[\s*ACTION\s*[：:]\s*HOME\s*[：:]\s*(BUY|RESTOCK|CONSUME|DISCARD)\s*\|([^\]\n]{1,500})\]\]/gi,
+    toDirective: (m) => ({ type: "home_event", action: m[1].toUpperCase(), fields: m[2] })
+  },
   {
     re: /\[\[ACTION:VOYAGE_PROPOSE\s*\|\s*(\d{1,10}(?:\.\d{1,2})?)\s*\|\s*([^\]\n|]{1,600})\]\]/gi,
     toDirective: (m) => Number(m[1]) > 0 ? { type: "voyage_propose", budget: Number(m[1]), idea: m[2].trim() } : null
@@ -30692,7 +31452,7 @@ function buildScheduledPush(message, build, extraMeta, bannerBody) {
 
 // utils/amsgBundleVersion.ts
 init_define_import_meta_env();
-var AMSG_BUNDLE_VERSION = "2026-12-04.2";
+var AMSG_BUNDLE_VERSION = "2026-12-14";
 
 // worker/amsg/src/reproduction.ts
 async function writeDiagnosticStage(writeState, runId, event, fields = {}) {
@@ -34788,8 +35548,8 @@ var readPushDisplay = (rawPayload) => {
   const charId = String(payload.charId ?? payload.metadata?.charId ?? "").trim() || void 0;
   return { payload, title, body, charId };
 };
-var utf84 = new TextEncoder();
-var jsonBytes = (text5) => utf84.encode(JSON.stringify(text5)).byteLength - 2;
+var utf83 = new TextEncoder();
+var jsonBytes = (text5) => utf83.encode(JSON.stringify(text5)).byteLength - 2;
 var truncateJsonText = (text5, maxBytes) => {
   if (jsonBytes(text5) <= maxBytes) return text5;
   const budget2 = maxBytes - jsonBytes("\u2026");
@@ -34872,13 +35632,13 @@ function buildThirdPartyClickUrl(baseUrl, charId) {
 
 // worker/amsg/src/nativeFcm.ts
 var accessTokenCache = null;
-var utf85 = new TextEncoder();
+var utf84 = new TextEncoder();
 var bytesToB64u = (bytes) => {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 };
-var textToB64u = (value) => bytesToB64u(utf85.encode(value));
+var textToB64u = (value) => bytesToB64u(utf84.encode(value));
 var pemToPkcs8 = (raw2) => {
   const base64 = raw2.replace(/\\n/g, "\n").replace(/-----BEGIN PRIVATE KEY-----/g, "").replace(/-----END PRIVATE KEY-----/g, "").replace(/\s+/g, "");
   if (!base64) throw new Error("FCM_SERVICE_ACCOUNT_PRIVATE_KEY \u4E0D\u662F\u6709\u6548\u7684 PKCS#8 PEM");
@@ -34915,7 +35675,7 @@ var fetchFcmAccessToken = async (env) => {
     false,
     ["sign"]
   );
-  const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, utf85.encode(unsigned));
+  const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, utf84.encode(unsigned));
   const assertion = `${unsigned}.${bytesToB64u(new Uint8Array(signature))}`;
   const response = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
@@ -34970,7 +35730,7 @@ var buildFcmMessage = (token, rawPayload) => {
       }
     }
   };
-  const bytes = utf85.encode(JSON.stringify(result)).byteLength;
+  const bytes = utf84.encode(JSON.stringify(result)).byteLength;
   if (bytes > 4e3) throw new Error(`FCM_PAYLOAD_TOO_LARGE: ${bytes} bytes\uFF08\u5B89\u5168\u4E0A\u9650 4000\uFF09`);
   return result;
 };
