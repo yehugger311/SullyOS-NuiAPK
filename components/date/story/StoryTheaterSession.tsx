@@ -87,6 +87,7 @@ import {
 } from '../../../utils/storyTimeJump';
 import { markAmsgStateDirty, startAmsgChatPresence, stopAmsgChatPresence } from '../../../utils/amsgStateSync';
 import { hasActiveAiTask } from '../../../utils/amsg2Tasks';
+import Switch from '../../os/Switch';
 
 interface Props {
     entry: StoryTheaterEntry;
@@ -330,10 +331,13 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
         : primaryActor?.dateTimeAwarenessEnabled !== false;
     const [timeJumpDraft, setTimeJumpDraft] = useState(() => toDatetimeLocalValue(entry.storyManualTimeAt || Date.now()));
     const [timeJumpPending, setTimeJumpPending] = useState(false);
+    // 现实时间显示时刻：进界面取一次，此后每次消息落库矫正一次（见 saveCentralAndMirrors），
+    // 切回现实模式时也矫正一次。不再用 useMemo 缓存 Date.now()——那样依赖不变就永远定格。
+    const [clockNow, setClockNow] = useState(() => Date.now());
     const dualClock = useMemo(() => {
-        const ts = realTime ? Date.now() : (entry.storyManualTimeAt || Date.now());
+        const ts = realTime ? clockNow : (entry.storyManualTimeAt || clockNow);
         return formatStoryDualClock(ts, Intl.DateTimeFormat().resolvedOptions().timeZone, primaryActor);
-    }, [realTime, entry.storyManualTimeAt, primaryActor]);
+    }, [realTime, clockNow, entry.storyManualTimeAt, primaryActor]);
     // 剧情（线下见面）期间静默主动消息：复用陪伴分支同一套 scene:'date' presence 租约。
     // worker 到点看到新鲜的 date 租约会把普通主动消息作废（不当面弹），退出剧情即停租约。
     // 只给开了主动消息且有活跃任务的角色续，其余角色零开销；worker 逻辑完全不用改。
@@ -357,6 +361,19 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
         const clock = formatStoryDualClock(ts, deviceTz, primaryActor);
         return `你的时间 ${clock.user}${clock.char && clock.charTz ? ` · ${primaryActor?.name || '角色'}当地（${clock.charTz}）${clock.char}` : ''}`;
     }, [realTime, entry.storyManualTimeAt, primaryActor]);
+    // 剧情时间卡片上的「跟随现实时间」开关：直接写回本条剧情的 storyRealTimeEnabled，
+    // 不必再去角色设置里改 dateTimeAwarenessEnabled。切回现实模式时顺手矫正一次显示时刻。
+    const handleToggleRealTime = useCallback(async (next: boolean) => {
+        const now = Date.now();
+        setClockNow(now);
+        const patch: Partial<StoryTheaterEntry> = { storyRealTimeEnabled: next, updatedAt: now };
+        if (!next && !entry.storyManualTimeAt) {
+            patch.storyManualTimeAt = now;
+            setTimeJumpDraft(toDatetimeLocalValue(now));
+        }
+        await onEntryChange({ ...entry, ...patch });
+        addToast(next ? '剧情时间已改为跟随现实时间' : '剧情时间已改为手动跳转', 'info');
+    }, [entry, onEntryChange, addToast]);
     const [messagePage, setMessagePage] = useState(0);
     const [expandedArchivedIds, setExpandedArchivedIds] = useState<Set<number>>(() => new Set());
     const [exporting, setExporting] = useState(false);
@@ -673,6 +690,8 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
 
     const saveCentralAndMirrors = useCallback(async (role: 'user' | 'assistant', content: string, centralMetadata: Record<string, unknown> = {}): Promise<number> => {
         const now = Date.now();
+        // 发出去这一刻矫正顶部「剧情时间」卡片到真实当前时刻（方案 B）。
+        setClockNow(now);
         const centralId = await DB.saveMessage({ charId: threadId, role, type: 'text', content, timestamp: now, metadata: { source: 'story_theater', theaterId: entry.id, ...centralMetadata } });
         if (!entry.writesToCharacterMemory) return centralId;
         const theaterMirrorIds: Record<string, number> = {};
@@ -1152,7 +1171,10 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                             <strong className='meeting-story-label block text-[10px] text-violet-800'>剧情时间 · {realTime ? '跟随现实时间' : '手动跳转'}</strong>
                             <span className='meeting-story-meta block mt-0.5 text-[9px] text-violet-500'>你的时间 {dualClock.user}{dualClock.char && dualClock.charTz ? ` · ${primaryActor?.name || '角色'}当地（${dualClock.charTz}）${dualClock.char}` : ''}</span>
                         </span>
-                        <span className='meeting-story-meta text-[9px] font-bold text-violet-500'>{realTime ? '现实' : '架空'}</span>
+                        <span className='flex shrink-0 items-center gap-1.5'>
+                            <span className='meeting-story-meta text-[9px] font-bold text-violet-500'>跟随现实</span>
+                            <Switch checked={realTime} onChange={next => void handleToggleRealTime(next)} size='sm' aria-label='剧情时间跟随现实' />
+                        </span>
                     </div>
                     {!realTime && <div className='px-3 pb-3 border-t border-violet-200/70'>
                         <div className='pt-3 flex items-center gap-2'>
