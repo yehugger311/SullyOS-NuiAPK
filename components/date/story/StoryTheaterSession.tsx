@@ -215,7 +215,7 @@ const StorySceneRelationships: React.FC<{ inputs: StoryAffinityInput[] }> = ({ i
     })}</div>
 </div>;
 
-export const StoryOutput: React.FC<{ content: string; onChoose?: (text: string) => void; affinityInputs: StoryAffinityInput[] }> = ({ content, onChoose, affinityInputs }) => {
+export const StoryOutput: React.FC<{ content: string; onChoose?: (text: string) => void; affinityInputs: StoryAffinityInput[]; sceneTime?: string }> = ({ content, onChoose, affinityInputs, sceneTime }) => {
     const {theme} = useOS();
     const reading = meetingAppearance(theme.storyAppearance).id !== 'none';
     const blocks = parseStoryDisplayBlocks(content);
@@ -238,7 +238,7 @@ export const StoryOutput: React.FC<{ content: string; onChoose?: (text: string) 
             if (block.kind === 'story') return <p key={index} className='font-serif text-[15px] leading-8 text-slate-800 whitespace-pre-wrap'>{block.text}</p>;
             if (block.kind === 'scene') return <section key={index} className='py-4 border-y border-slate-300'>
                 <div className='flex items-center gap-2 text-[9px] tracking-[.22em] uppercase font-bold text-violet-600'><FilmSlate size={14} weight='fill' />{block.title}</div>
-                <div className='mt-3 grid grid-cols-2 gap-x-5 gap-y-3'>{lines.map((line, lineIndex) => <div key={lineIndex} className={line.label === '场面' ? 'col-span-2' : ''}><div className='flex items-center gap-1 text-[9px] font-bold text-slate-400'>{line.label === '时间' ? <Clock size={11} /> : line.label === '地点' ? <MapPin size={11} /> : null}{line.label || '场景'}</div><div className='mt-1 text-[12px] leading-5 text-slate-700'>{line.value}</div></div>)}</div>
+                <div className='mt-3 grid grid-cols-2 gap-x-5 gap-y-3'>{lines.map((line, lineIndex) => <div key={lineIndex} className={line.label === '场面' ? 'col-span-2' : ''}><div className='flex items-center gap-1 text-[9px] font-bold text-slate-400'>{line.label === '时间' ? <Clock size={11} /> : line.label === '地点' ? <MapPin size={11} /> : null}{line.label || '场景'}</div><div className='mt-1 text-[12px] leading-5 text-slate-700'>{line.label === '时间' && sceneTime ? sceneTime : line.value}</div></div>)}</div>
                 {index === relationshipSceneIndex && relationship}
             </section>;
             if (block.kind === 'backstage' || block.kind === 'debts') {
@@ -348,6 +348,15 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
         for (const id of ids) startAmsgChatPresence(id, null, 'date');
         return () => { for (const id of ids) stopAmsgChatPresence(id, 'date'); };
     }, [presenceKey]);
+    // 场景头「时间」的渲染层覆盖：真实时间模式用这条消息自己的真实收发时刻，
+    // 手动模式用所选锚点。不再信模型写进 <scene_header> 的虚拟时间文本。
+    const sceneTimeFor = useCallback((message: Message): string | undefined => {
+        const ts = realTime ? message.timestamp : (entry.storyManualTimeAt || message.timestamp);
+        if (!Number.isFinite(ts) || ts <= 0) return undefined;
+        const deviceTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        const clock = formatStoryDualClock(ts, deviceTz, primaryActor);
+        return `你的时间 ${clock.user}${clock.char && clock.charTz ? ` · ${primaryActor?.name || '角色'}当地（${clock.charTz}）${clock.char}` : ''}`;
+    }, [realTime, entry.storyManualTimeAt, primaryActor]);
     const [messagePage, setMessagePage] = useState(0);
     const [expandedArchivedIds, setExpandedArchivedIds] = useState<Set<number>>(() => new Set());
     const [exporting, setExporting] = useState(false);
@@ -1005,7 +1014,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             setSending(false);
             setRerollingId(null);
         }
-    }, [canStart, actors, addToast, affinityDrafts, affinityEnabled, applyActorMemoryPipeline, archiveIfNeeded, buildActorContexts, buildMaskMemoryContext, callCompletion, effectivePreset, entry, groups, independentRecall, input, loadMessages, mask, memoryActors, promptIdentityName, primaryActor, realTime, realtimeConfig, saveCentralAndMirrors, selectedBooks, threadId, timeJumpDraft, timeJumpPending, userProfile, onEntryChange]);
+    }, [canStart, actors, addToast, affinityDrafts, affinityEnabled, applyActorMemoryPipeline, archiveIfNeeded, buildActorContexts, buildMaskMemoryContext, callCompletion, effectivePreset, entry, groups, independentRecall, input, loadMessages, mask, memoryActors, promptIdentityName, primaryActor, realTime, realtimeConfig, saveCentralAndMirrors, sceneTimeFor, selectedBooks, threadId, timeJumpDraft, timeJumpPending, userProfile, onEntryChange]);
 
     const archivedCount = messages.filter(message => mirrorArchived(message, entry)).length;
     const confirmReroll = useCallback(async (target: Message) => {
@@ -1090,7 +1099,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                                 {isExpanded && <div className='pb-5 pl-7'>
                                     {message.role === 'user'
                                         ? <p className='text-sm leading-7 text-slate-600 whitespace-pre-wrap'>{message.content}</p>
-                                        : <StoryOutput content={message.content} affinityInputs={affinityInputsFromMessage(message, actors)} />}
+                                        : <StoryOutput content={message.content} affinityInputs={affinityInputsFromMessage(message, actors)} sceneTime={sceneTimeFor(message)} />}
                                     <div className='mt-3 flex justify-end'>
                                         <button type='button' disabled={sessionBusy} onClick={() => setMessageMenu(message)} className='inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-slate-200 bg-white text-[10px] font-bold text-slate-500 disabled:opacity-40'>操作这一层</button>
                                     </div>
@@ -1099,7 +1108,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                         }
                         if (message.role === 'user') return <section key={message.id} {...pressHandlersFor(message)} className='meeting-user-turn pl-4 border-l-2 border-violet-300'><div className='meeting-user-label text-[9px] tracking-[.16em] font-bold text-violet-500'>你写下</div><p className='meeting-prose mt-2 text-sm leading-7 text-slate-600 whitespace-pre-wrap'>{message.content}</p></section>;
                         const isLatest = message.id === messages[messages.length - 1]?.id;
-                        return <article key={message.id} {...pressHandlersFor(message)}><StoryOutput content={message.content} onChoose={choice => setInput(choice)} affinityInputs={affinityInputsFromMessage(message, actors)} />{isLatest && <div className='mt-4 flex items-center justify-end gap-2'><span className='w-1.5 h-1.5 rounded-full bg-violet-400' /><button disabled={sessionBusy} onClick={() => void confirmReroll(message)} className='inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-slate-200 bg-white text-[10px] font-bold text-slate-500 disabled:opacity-40'>{rerollingId === message.id ? <SpinnerGap size={12} className='animate-spin' /> : <ArrowClockwise size={12} />}换一种写法</button></div>}</article>;
+                        return <article key={message.id} {...pressHandlersFor(message)}><StoryOutput content={message.content} onChoose={choice => setInput(choice)} affinityInputs={affinityInputsFromMessage(message, actors)} sceneTime={sceneTimeFor(message)} />{isLatest && <div className='mt-4 flex items-center justify-end gap-2'><span className='w-1.5 h-1.5 rounded-full bg-violet-400' /><button disabled={sessionBusy} onClick={() => void confirmReroll(message)} className='inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-slate-200 bg-white text-[10px] font-bold text-slate-500 disabled:opacity-40'>{rerollingId === message.id ? <SpinnerGap size={12} className='animate-spin' /> : <ArrowClockwise size={12} />}换一种写法</button></div>}</article>;
                     })}
                 </div>
                 {pageCount > 1 && <StoryPagination className='mt-8' page={messagePage} pageCount={pageCount} onChange={setMessagePage} />}

@@ -874,18 +874,21 @@ const PhoneShell: React.FC = () => {
 
 
   // Keep one native listener through in-app navigation and provider re-renders.
-  const nativeBack = useRef({isLocked, blocked: deploymentNotice.blocked, handleBack});
+  const nativeBack = useRef({isLocked, blocked: deploymentNotice.blocked, handleBack, unlock});
   useLayoutEffect(() => {
-    nativeBack.current = {isLocked, blocked: deploymentNotice.blocked, handleBack};
-  }, [isLocked, deploymentNotice.blocked, handleBack]);
+    nativeBack.current = {isLocked, blocked: deploymentNotice.blocked, handleBack, unlock};
+  }, [isLocked, deploymentNotice.blocked, handleBack, unlock]);
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
     let disposed = false;
     const registration = CapApp.addListener('backButton', () => {
-      const {isLocked, blocked, handleBack} = nativeBack.current;
+      const {isLocked, blocked, handleBack, unlock} = nativeBack.current;
       if (disposed || blocked) return;
-      if (isLocked) void CapApp.exitApp();
-      else handleBack();
+      // Personal fork：左滑/系统返回一律「退出当前界面」，绝不退出应用。
+      // 上游在锁屏态会调 CapApp.exitApp()，一旦 isLocked 判定滞后就把整个 App 杀掉；
+      // 这里改成锁屏时先解锁（等同点一下屏幕），之后的所有界面都走 handleBack 回上一级。
+      if (isLocked) { unlock?.(); return; }
+      handleBack();
     });
     void registration.catch(() => console.log('Back button listener setup failed'));
     return () => {

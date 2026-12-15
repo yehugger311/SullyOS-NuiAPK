@@ -5333,6 +5333,10 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                     onSave={(updater) => updateCharacter(char.id, (prev) => ({
                         activeMsg2Config: updater(prev.activeMsg2Config),
                     }))}
+                    // Personal fork：副 API 写回 proactiveConfig。OSContext 监听该字段变化会自动重传云端凭据。
+                    onSaveProactive={(patch) => updateCharacter(char.id, (prev) => ({
+                        proactiveConfig: { enabled: prev.proactiveConfig?.enabled ?? false, intervalMinutes: prev.proactiveConfig?.intervalMinutes ?? 60, ...(prev.proactiveConfig ?? {}), ...patch },
+                    }))}
                     addToast={addToast}
                 />
             )}

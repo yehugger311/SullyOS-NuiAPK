@@ -3,6 +3,7 @@ import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import { useLocalBackHandler } from '../../hooks/useLocalBackHandler';
 import Modal from '../os/Modal';
 import Switch from '../os/Switch';
+import ApiConnectionPicker, { ApiTriple } from '../os/ApiConnectionPicker';
 import { confirmButtonClass } from '../os/ConfirmDialog';
 import SettingsDetailPage from '../settings/SettingsDetailPage';
 import {
@@ -87,6 +88,8 @@ interface ActiveMsg2SettingsModalProps {
   onSave: (
     updater: (prev: ActiveMsg2CharacterConfig | undefined) => ActiveMsg2CharacterConfig,
   ) => void;
+  /** Personal fork：把「主动消息用副 API」写回 char.proactiveConfig（与对话 API 分开）。 */
+  onSaveProactive?: (patch: Partial<NonNullable<CharacterProfile['proactiveConfig']>>) => void;
   addToast: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -162,10 +165,15 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
   groups,
   realtimeConfig,
   onSave,
+  onSaveProactive,
   addToast,
 }) => {
   const saved = char.activeMsg2Config;
   const tasks = saved?.tasks ?? [];
+  // Personal fork：主动消息 2.0 单独 API。开关与副 API 存在 char.proactiveConfig，
+  // 取值由 resolveAmsgFireApi 统一解析。老版 ProactiveSettingsModal 已无入口，这里补回 UI。
+  const [useSecondaryApi, setUseSecondaryApi] = useState(() => char.proactiveConfig?.useSecondaryApi ?? false);
+  const [secApi, setSecApi] = useState<ApiTriple | null>(() => char.proactiveConfig?.secondaryApi ?? null);
   // 任务列表的判定基准时刻：一次 render 只取一次，同屏卡片不会踩在不同的时刻上。
   const now = Date.now();
 
@@ -244,6 +252,8 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
     // 工具注入门分家（见 isAmsg2EnabledForChar 的注释）。
     setEnabled(isAmsg2EnabledForChar(char));
     setInstantChatOn(config?.instantChatEnabled !== false);
+    setUseSecondaryApi(char.proactiveConfig?.useSecondaryApi ?? false);
+    setSecApi(char.proactiveConfig?.secondaryApi ?? null);
 
     const editing = editingTaskUuid ? list.find((t) => t.taskUuid === editingTaskUuid) : undefined;
     if (editing) {
@@ -511,6 +521,28 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
       instantChatEnabled: next ? undefined : false,
     }));
     if (next) showInstantChatSendHelp('cloud', true);
+  };
+
+  /** Personal fork：拨「主动消息用副 API」即落盘；关掉时清掉副 API，回到跟随对话 API。 */
+  const handleToggleSecondaryApi = () => {
+    const next = !useSecondaryApi;
+    setUseSecondaryApi(next);
+    const usable = next && !!secApi?.baseUrl;
+    onSaveProactive?.({
+      useSecondaryApi: usable,
+      secondaryApi: usable ? (secApi ?? undefined) : undefined,
+    });
+    if (next && !secApi?.baseUrl) addToast('已开启副 API，请再填站点与模型；没配齐前仍用对话 API。', 'info');
+  };
+
+  /** Personal fork：选好站点/模型即落盘。没开开关时只记下配置、不写 useSecondaryApi。 */
+  const handleChangeSecondaryApi = (next: ApiTriple | null) => {
+    setSecApi(next);
+    const usable = useSecondaryApi && !!next?.baseUrl && !!next.apiKey && !!next.model;
+    onSaveProactive?.({
+      useSecondaryApi: usable,
+      secondaryApi: next ?? undefined,
+    });
   };
 
   /**
@@ -831,6 +863,31 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
             onChange={handleToggleInstantChat}
             disabled={!globalInstantChatOn || isSubmitting}
           />
+        </div></div>
+        {/* Personal fork：主动消息 2.0 单独 API。上游已无入口（老 ProactiveSettingsModal
+            变成死代码），这里把「用副 API」开关补回面板。取值仍走 resolveAmsgFireApi。 */}
+        <div className="amsg-character-secondary-api"><div className="amsg-overview-control" style={{ display: 'block' }}>
+          <div className="flex items-center justify-between gap-2">
+            <h4>主动消息用副 API</h4>
+            <Switch
+              size="sm"
+              aria-label="主动消息用副 API"
+              checked={useSecondaryApi}
+              onChange={handleToggleSecondaryApi}
+              disabled={isSubmitting}
+            />
+          </div>
+          <p className="text-[11px] text-slate-400 leading-relaxed mt-1">
+            单独指定定时消息用的 API，避免消耗主聊天额度。不开则跟随该角色的对话 API。
+          </p>
+          {useSecondaryApi && (
+            <div className="mt-2 bg-slate-50 rounded-xl p-2">
+              <ApiConnectionPicker value={secApi} onChange={handleChangeSecondaryApi} />
+              {(!secApi?.baseUrl || !secApi.apiKey || !secApi.model) && (
+                <p className="text-[10px] text-amber-600 mt-1">站点、密钥、模型需填齐才会生效，否则仍用对话 API。</p>
+              )}
+            </div>
+          )}
         </div></div>
         </section>
         <div className="amsg-overview-footnote">
