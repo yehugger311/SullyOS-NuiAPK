@@ -46,13 +46,16 @@ const CharApiHubModal: React.FC<CharApiHubModalProps> = ({ isOpen, onClose, char
     // 热点图片喂 AI
     const [newsImgToAI, setNewsImgToAI] = useState(!!char.hotNewsImagesToAI);
     const [jobApi, setJobApi] = useState<ApiTriple | null>(char.jobHuntApiOverride?.baseUrl ? char.jobHuntApiOverride : null);
+    // Personal fork：主动消息副 API（角色级）。不设 = 跟随聊天主 API（resolveAmsgFireApi 口径）。
+    const [useSecondaryApi, setUseSecondaryApi] = useState(!!char.proactiveConfig?.useSecondaryApi);
+    const [secondaryApi, setSecondaryApi] = useState<ApiTriple | null>(char.proactiveConfig?.secondaryApi?.baseUrl ? char.proactiveConfig.secondaryApi : null);
 
     useEffect(() => {
         if (!isOpen) return;
         setMainApi(char.dialogueApi?.baseUrl ? char.dialogueApi : (char.chatApiOverride?.baseUrl ? char.chatApiOverride : null));
         setNewsImgToAI(!!char.hotNewsImagesToAI);
-
-
+        setUseSecondaryApi(!!char.proactiveConfig?.useSecondaryApi);
+        setSecondaryApi(char.proactiveConfig?.secondaryApi?.baseUrl ? char.proactiveConfig.secondaryApi : null);
         setJobApi(char.jobHuntApiOverride?.baseUrl ? char.jobHuntApiOverride : null);
     }, [isOpen, char.id]);
 
@@ -61,11 +64,21 @@ const CharApiHubModal: React.FC<CharApiHubModalProps> = ({ isOpen, onClose, char
 
     const handleSave = () => {
         const mainSnapshot = mainApi?.baseUrl ? { ...mainApi } : undefined;
+        // Personal fork：副 API 写回 proactiveConfig，保留既有必填字段（enabled/intervalMinutes）。
+        const secondaryUsable = useSecondaryApi && !!secondaryApi?.baseUrl && !!secondaryApi.apiKey && !!secondaryApi.model;
+        const proactive = char.proactiveConfig;
         const patch: Partial<CharacterProfile> = {
             dialogueApi: mainSnapshot,
             chatApiOverride: mainSnapshot,
             hotNewsImagesToAI: newsImgToAI,
             jobHuntApiOverride: jobApi?.baseUrl ? { ...jobApi } : undefined,
+            proactiveConfig: {
+                enabled: proactive?.enabled ?? false,
+                intervalMinutes: proactive?.intervalMinutes ?? 60,
+                ...(proactive ?? {}),
+                useSecondaryApi: secondaryUsable,
+                secondaryApi: secondaryUsable ? { ...secondaryApi! } : undefined,
+            },
         };
         onSave(patch);
         onClose();
@@ -111,11 +124,29 @@ const CharApiHubModal: React.FC<CharApiHubModalProps> = ({ isOpen, onClose, char
                 </div>
 
                 <div className="space-y-2 pt-1 border-t border-slate-100">
-                    <SectionTitle label="主动消息 2.0" />
-                    <div className="rounded-2xl bg-slate-50 px-4 py-3 text-xs text-slate-600">
-                        <div className="font-semibold">跟随聊天主 API</div>
-                        <div className="mt-1 truncate text-slate-500">{mainSub}</div>
+                    <SectionTitle label="主动消息 2.0" sub="定时消息用的模型。不开副 API 时跟随聊天主 API。" />
+                    <div className="flex items-center justify-between gap-3 bg-slate-50 rounded-2xl px-4 py-3">
+                        <span className="text-xs font-bold text-slate-700">用副 API</span>
+                        <Switch checked={useSecondaryApi} onChange={setUseSecondaryApi} aria-label="主动消息用副 API" />
                     </div>
+                    {useSecondaryApi ? (
+                        <ApiConnectionPicker
+                            value={secondaryApi}
+                            onChange={setSecondaryApi}
+                            followLabel="跟随聊天主 API"
+                            followSub={mainSub}
+                            compact
+                            hint={null}
+                        />
+                    ) : (
+                        <div className="rounded-2xl bg-slate-50 px-4 py-3 text-xs text-slate-600">
+                            <div className="font-semibold">跟随聊天主 API</div>
+                            <div className="mt-1 truncate text-slate-500">{mainSub}</div>
+                        </div>
+                    )}
+                    {useSecondaryApi && (!secondaryApi?.baseUrl || !secondaryApi.apiKey || !secondaryApi.model) && (
+                        <p className="text-[10px] text-amber-600 leading-relaxed">站点、密钥、模型需填齐才生效，否则仍跟随聊天主 API。</p>
+                    )}
                 </div>
 
                 {/* 4. 上岸计划对话 */}

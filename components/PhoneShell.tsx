@@ -9,7 +9,7 @@ import { useFirstUseGuideStep } from '../utils/firstUseGuide';
 
 
 
-import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, Suspense } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, Suspense } from 'react';
 import { IMPORT_IN_PROGRESS_KEY, useOS } from '../context/OSContext';
 import { importPhaseLabel, type ImportProgressMarker } from '../utils/backupImportPolicy';
 import { RestoreDamagedAssetsStartupNotice } from './BackupMissingAssetsNotice';
@@ -878,24 +878,36 @@ const PhoneShell: React.FC = () => {
   useLayoutEffect(() => {
     nativeBack.current = {isLocked, blocked: deploymentNotice.blocked, handleBack, unlock};
   }, [isLocked, deploymentNotice.blocked, handleBack, unlock]);
+  // Personal fork：左滑/系统返回一律「退出当前界面」，绝不退出应用。
+  // 上游在锁屏态会调 CapApp.exitApp()，一旦 isLocked 判定滞后就把整个 App 杀掉。
+  // 返回事件有两个来源：Capacitor AppPlugin 的 backButton 监听器，以及原生 MainActivity
+  // 兜底回调发的 document 'backbutton' DOM 事件（当 AppPlugin 未生效时靠它）。两者可能
+  // 同时触发，用时间戳去重，只回退一次。
+  const lastBackAt = useRef(0);
+  const fireBack = useCallback(() => {
+    const now = Date.now();
+    if (now - lastBackAt.current < 300) return;
+    lastBackAt.current = now;
+    const {isLocked, blocked, handleBack, unlock} = nativeBack.current;
+    if (blocked) return;
+    if (isLocked) { unlock?.(); return; }
+    handleBack();
+  }, []);
   useEffect(() => {
-    if (!Capacitor.isNativePlatform()) return;
+    // 原生 MainActivity 兜底发的 DOM 事件（不依赖 Capacitor 插件是否生效）。
+    document.addEventListener('backbutton', fireBack);
+    if (!Capacitor.isNativePlatform()) return () => document.removeEventListener('backbutton', fireBack);
     let disposed = false;
     const registration = CapApp.addListener('backButton', () => {
-      const {isLocked, blocked, handleBack, unlock} = nativeBack.current;
-      if (disposed || blocked) return;
-      // Personal fork：左滑/系统返回一律「退出当前界面」，绝不退出应用。
-      // 上游在锁屏态会调 CapApp.exitApp()，一旦 isLocked 判定滞后就把整个 App 杀掉；
-      // 这里改成锁屏时先解锁（等同点一下屏幕），之后的所有界面都走 handleBack 回上一级。
-      if (isLocked) { unlock?.(); return; }
-      handleBack();
+      if (!disposed) fireBack();
     });
     void registration.catch(() => console.log('Back button listener setup failed'));
     return () => {
       disposed = true;
+      document.removeEventListener('backbutton', fireBack);
       void registration.then(listener => listener.remove()).catch(() => {});
     };
-  }, []);
+  }, [fireBack]);
 
   // Force scroll to top when app changes to prevent "push up" glitches on iOS
   useEffect(() => {
