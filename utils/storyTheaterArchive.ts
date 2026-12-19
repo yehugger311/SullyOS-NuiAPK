@@ -4,13 +4,15 @@ import { getCharNameById } from './charNameRegistry';
 import { DB, openDB } from './db';
 import { getMemoryPalaceHighWaterMark } from './memoryPalace/pipeline';
 import { extractContent, safeResponseJson } from './safeApi';
-import { describeStoryApiError, storyTheaterThreadId, makeStoryTheaterId } from './storyTheater';
+import { isOutputLimitReason, readFinishReason } from './outputLimit';
+import { describeStoryApiError, isStoryTheaterFloor, storyTheaterThreadId, makeStoryTheaterId } from './storyTheater';
+import { deleteStoryFloors } from './storyTheaterDeletion';
 import { hasSummaryReasoningLeak } from './summaryReasoning';
 
 /** Summaries must come from the final channel, never a reasoning-only fallback. */
 export function parseStoryArchiveSummary(data: any): string {
     const choice = data?.choices?.[0];
-    if (['length', 'max_tokens'].includes(choice?.finish_reason)) {
+    if (isOutputLimitReason(readFinishReason(data))) {
         throw new Error('事件盒总结已达到输出上限，未保存；请降低模型思考量或换模型后重试');
     }
     if (choice?.finish_reason === 'content_filter') throw new Error('事件盒总结被上游拦截，未保存');
@@ -61,14 +63,14 @@ export async function generateStoryArchiveSummary(
         ] }),
         __sullyMeta: { appId: 'date', appName: '见面', ...meta, purpose: '剧情事件盒总结' },
     } as RequestInit);
-    const data = await safeResponseJson(response);
+    // parseStoryArchiveSummary 自己认「达到输出上限」并给了专门的提示
+    const data = await safeResponseJson(response, undefined, { allowEmptyAtOutputLimit: true });
     if (!response.ok) throw new Error(describeStoryApiError(response.status, data));
     return parseStoryArchiveSummary(data);
 }
 
 function archiveRows(rows: Message[], entryId: string, archive: StoryTheaterArchive): Message[] {
-    const messages = rows.filter(message => message.charId === storyTheaterThreadId(entryId)
-        && !message.groupId && message.metadata?.source === 'story_theater'
+    const messages = rows.filter(message => isStoryTheaterFloor(message, storyTheaterThreadId(entryId))
         && message.id >= archive.fromMessageId && message.id <= archive.toMessageId).sort((a, b) => a.id - b.id);
     if (!messages.length || messages.length !== archive.messageCount
         || messages[0].id !== archive.fromMessageId || messages[messages.length - 1].id !== archive.toMessageId) {
@@ -101,7 +103,7 @@ function acquireArchiveLock(entryId: string, key: string, duplicateKeyMessage: s
 
 function storyRows(rows: Message[], threadId: string): Message[] {
     return rows
-        .filter(row => row.charId === threadId && !row.groupId && row.metadata?.source === 'story_theater')
+        .filter(row => isStoryTheaterFloor(row, threadId))
         .sort((a, b) => a.id - b.id);
 }
 
@@ -122,19 +124,6 @@ export function isStoryMessageArchived(
         const mirrorId = Number(mirrorIds[charId] || 0);
         return mirrorId > 0 && mirrorId <= getMemoryPalaceHighWaterMark(charId);
     });
-}
-
-export function collectStoryRelatedMessageIds(messages: Message[]): number[] {
-    const ids = new Set<number>();
-    for (const message of messages) {
-        if (Number.isFinite(message.id) && message.id > 0) ids.add(message.id);
-        const mirrorIds = Object.values((message.metadata?.theaterMirrorIds || {}) as Record<string, number>);
-        for (const rawId of mirrorIds) {
-            const numericId = Number(rawId);
-            if (Number.isFinite(numericId) && numericId > 0) ids.add(numericId);
-        }
-    }
-    return [...ids];
 }
 
 /** UI display numbering counts all summary boxes in order, matching StoryArchivePanel. */
@@ -680,9 +669,8 @@ export async function truncateStoryTheaterFrom(
             throw new Error('选中的范围包含已归档内容，无法直接删除');
         }
 
-        const idsToDelete = collectStoryRelatedMessageIds(tailRows);
-        if (idsToDelete.length > 0) {
-            await DB.deleteMessages(idsToDelete);
+        if (tailRows.length > 0) {
+            await deleteStoryFloors(threadId, tailRows);
             if (!removedArchive) {
                 updatedEntry = await saveStoryTheaterPreservingArchives({
                     ...updatedEntry,
@@ -706,8 +694,7 @@ export async function archiveStoryManually(draft: StoryTheaterEntry, api: Pick<A
     const release = acquireArchiveLock(draft.id, `manual:${draft.id}`, '正在总结，请稍候');
     try {
         const threadId = storyTheaterThreadId(draft.id);
-        const pendingRows = (rows: Message[]) => rows.filter(row => row.charId === threadId && !row.groupId
-            && row.metadata?.source === 'story_theater' && !row.metadata.theaterArchived).sort((a, b) => a.id - b.id);
+        const pendingRows = (rows: Message[]) => storyRows(rows, threadId).filter(row => !row.metadata?.theaterArchived);
         const original = (await DB.getStoryTheaters()).find(item => item.id === draft.id);
         if (!original || original.writesToCharacterMemory) throw new Error('请先保存虚构剧情');
         const rows = pendingRows(await DB.getMessagesByCharId(threadId, true));

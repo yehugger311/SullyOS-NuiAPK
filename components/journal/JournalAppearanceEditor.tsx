@@ -1,5 +1,4 @@
-import {requestBeautyLibrary} from '../../utils/beautyNavigation';
-import {AppID} from '../../types';
+import { useAppearanceEditor } from '../../hooks/useAppearanceEditor';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FileOrImageImport } from '../share/FileOrImageImport';
@@ -29,6 +28,7 @@ import { shareOrDownloadFile } from '../../utils/shareExport';
 import { readShareText } from '../../utils/pngShare';
 import { JournalThemeThumbnail } from './JournalThemeArtwork';
 import BeautyConfirmDialog from '../share/BeautyConfirmDialog';
+import OverflowRow from '../os/OverflowRow';
 
 const CSS_SNIPPETS = [
     {
@@ -111,27 +111,16 @@ const JournalAppearanceButton: React.FC<JournalAppearanceButtonProps> = ({
     onStartPreview,
     onCancelPreview,
 }) => {
-    const { theme, updateTheme, addToast,openApp } = useOS();
-    const [open, setOpen] = useState(false);
+    const { theme, commitTheme, addToast } = useOS();
+    const { open, begin, draft, setDraft, replace, saving, save: persist, confirmation,
+        closePanel, openLibrary, finish } = useAppearanceEditor('journal', normalizeAppearance(previewAppearance || theme.journalAppearance));
     const [copied, setCopied] = useState(false);
     const appearanceButtonRef = useRef<HTMLButtonElement>(null);
     const [savedStyleBlocksButton, setSavedStyleBlocksButton] = useState(false);
     const [confirmReset, setConfirmReset] = useState(false);
-    const [draft, setDraft] = useState<JournalAppearance>(() =>
-        normalizeAppearance(theme.journalAppearance)
-    );
     const hasSavedCustomCss = Boolean(theme.journalAppearance?.customCss?.trim());
-
-    useEffect(() => {
-        if (open) setDraft(normalizeAppearance(previewAppearance || theme.journalAppearance));
-    }, [open, previewAppearance, theme.journalAppearance]);
-
-    useEffect(() => {
-        if (!open) return;
-        const previous = document.body.style.overflow;
-        document.body.style.overflow = 'hidden';
-        return () => { document.body.style.overflow = previous; };
-    }, [open]);
+    const importSequence = useRef(0);
+    useEffect(() => { importSequence.current++; }, [open, draft]);
 
     // A saved skin can leave the button visible while an invisible overlay,
     // zero-sized ancestor or pointer-events rule steals every tap. Test the
@@ -209,10 +198,11 @@ const JournalAppearanceButton: React.FC<JournalAppearanceButtonProps> = ({
             addToast(renderability.message, 'error');
             return;
         }
-        await updateTheme({ journalAppearance: { ...draft } });
-        onCancelPreview();
-        addToast('交换日记样式已保存', 'success');
-        setOpen(false);
+        await persist(async () => {
+            await commitTheme({ journalAppearance: draft });
+            onCancelPreview();
+            addToast('交换日记样式已保存', 'success');
+        });
     };
 
     const startPreview = () => {
@@ -222,20 +212,16 @@ const JournalAppearanceButton: React.FC<JournalAppearanceButtonProps> = ({
             return;
         }
         onStartPreview({ ...draft });
-        addToast('已进入日记本预览，可自由翻页；顶部救援条可随时撤销', 'info');
-        setOpen(false);
+        addToast('已进入预览', 'info');
+        finish();
     };
 
     const reset = async () => {
-        await updateTheme({ journalAppearance: undefined });
+        await commitTheme({ journalAppearance: undefined });
         onCancelPreview();
         setDraft(normalizeAppearance());
         addToast('已还原交换日记原版样式', 'success');
-        setOpen(false);
-    };
-
-    const closePanel = () => {
-        setOpen(false);
+        finish();
     };
 
     const copyPrompt = async () => {
@@ -263,8 +249,10 @@ const JournalAppearanceButton: React.FC<JournalAppearanceButtonProps> = ({
     const importCss = async (event: React.ChangeEvent<HTMLInputElement>) => {
         const file = event.target.files?.[0];
         if (!file) return;
+        const request = ++importSequence.current;
         try {
             const css = (await readShareText(file, 'journal-css')).replace(/^\uFEFF/, '').trim();
+            if (request !== importSequence.current) return;
             if (!css) {
                 addToast('CSS 文件是空的', 'error');
                 return;
@@ -279,8 +267,7 @@ const JournalAppearanceButton: React.FC<JournalAppearanceButtonProps> = ({
                 addToast(renderability.message, 'error');
                 return;
             }
-            setDraft({ preset: 'original', customCss: css });
-            addToast('CSS 已导入并转为独立样式', 'success');
+            replace({ preset: 'original', customCss: css });
         } catch {
             addToast('CSS 文件读取失败', 'error');
         } finally {
@@ -303,7 +290,7 @@ const JournalAppearanceButton: React.FC<JournalAppearanceButtonProps> = ({
                 content: css,
                 fileName,
                 mimeType: 'text/css;charset=utf-8',
-                shareTitle: 'SullyOS·糯米机 交换日记样式',
+                shareTitle: 'SullyOS 糯米机 交换日记样式',
             });
             if (result === 'cancelled') return;
             addToast(result === 'shared' ? '已打开 CSS 分享面板' : '完整 CSS 已导出', 'success');
@@ -321,21 +308,21 @@ const JournalAppearanceButton: React.FC<JournalAppearanceButtonProps> = ({
 }
         `}</style>
         <div
-            id="sully-journal-appearance-editor"
+            id="sully-journal-appearance-editor" role="dialog" aria-modal="true" aria-label="交换日记美化"
             className="fixed inset-0 z-[1950] flex items-end justify-center bg-black/45 backdrop-blur-sm"
             onMouseDown={event => {
                 if (event.target === event.currentTarget) closePanel();
             }}
         >
-            <div
-                className="w-full max-w-[640px] max-h-[90vh] overflow-y-auto rounded-t-[30px] bg-[#fbfaf8] text-slate-800 shadow-2xl"
+            <fieldset disabled={saving} aria-busy={saving}
+                className="m-0 w-full min-w-0 max-w-[640px] max-h-[90dvh] border-0 p-0 overflow-y-auto no-scrollbar rounded-t-[30px] bg-[#fbfaf8] text-slate-800 shadow-2xl [color-scheme:light] [&_button:hover]:brightness-95 [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-amber-600 [&_button:disabled]:opacity-50"
                 style={{ paddingBottom: 'max(22px, env(safe-area-inset-bottom))' }}
                 onMouseDown={event => event.stopPropagation()}
             >
                 <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-stone-200/80 bg-[#fbfaf8]/95 px-5 py-4 backdrop-blur">
                     <div>
-                        <div className="text-[10px] font-bold uppercase tracking-[.22em] text-amber-600/70">Exchange diary skin</div>
-                        <h2 className="mt-0.5 text-base font-black">交换日记美化</h2><button className="text-xs text-violet-600 mt-2" onClick={()=>{setOpen(false);requestBeautyLibrary('journal');openApp(AppID.Appearance);}}>到外观 App 收藏与分享 ›</button>
+                        <h2 className="text-base font-black">交换日记美化</h2>
+                        <button className="text-xs text-violet-600 mt-2" onClick={openLibrary}>收藏与分享 ›</button>
                     </div>
                     <button
                         onClick={closePanel}
@@ -412,7 +399,7 @@ const JournalAppearanceButton: React.FC<JournalAppearanceButtonProps> = ({
                             导出会把内置主题展开成完整 CSS；导入后自动切到“原本琥珀”，只运行文件里的样式。导入仅替换当前预览，点击“保存样式”后才正式生效。
                         </p>
 
-                        <div className="mb-3 flex gap-2 overflow-x-auto no-scrollbar">
+                        <OverflowRow wrapperClassName="mb-3" className="flex gap-2 overflow-x-auto no-scrollbar">
                             {CSS_SNIPPETS.map(snippet => (
                                 <button
                                     key={snippet.name}
@@ -423,19 +410,19 @@ const JournalAppearanceButton: React.FC<JournalAppearanceButtonProps> = ({
                                 </button>
                             ))}
                             <button
-                                onClick={() => setDraft(current => ({ ...current, customCss: '' }))}
+                                disabled={!draft.customCss} onClick={() => replace({ ...draft, customCss: '' })}
                                 className="shrink-0 rounded-xl border border-stone-200 bg-white px-3 py-2 text-[11px] font-bold text-slate-400"
                             >
                                 清空 CSS
                             </button>
-                        </div>
+                        </OverflowRow>
 
-                        <textarea
+                        <textarea aria-label="日记自定义 CSS"
                             value={draft.customCss || ''}
                             onChange={event => setDraft(current => ({ ...current, customCss: event.target.value }))}
                             rows={12}
                             spellCheck={false}
-                            className="w-full resize-y rounded-2xl border border-stone-200 bg-[#171513] p-4 font-mono text-[11px] leading-5 text-amber-100 outline-none focus:border-amber-500"
+                            className="w-full no-scrollbar [color-scheme:dark] resize-y rounded-2xl border border-stone-200 bg-[#171513] p-4 font-mono text-[11px] leading-5 text-amber-100 outline-none focus:border-amber-500"
                             placeholder={'.sully-journal-paper {\n  border-radius: 8px !important;\n}\n\n.sully-journal-textarea {\n  font-family: serif !important;\n}'}
                         />
                         {!validation.isValid && (
@@ -479,10 +466,10 @@ const JournalAppearanceButton: React.FC<JournalAppearanceButtonProps> = ({
                         disabled={!validation.isValid}
                         className="h-12 rounded-2xl bg-stone-900 px-2 text-[11px] font-bold text-white disabled:opacity-40"
                     >
-                        保存样式
+                        {saving ? '正在保存' : '保存样式'}
                     </button>
                 </div>
-            </div>
+            </fieldset>
         </div>
         </>,
         document.body,
@@ -524,10 +511,7 @@ const JournalAppearanceButton: React.FC<JournalAppearanceButtonProps> = ({
                     <button
                         type="button"
                         className="preview-edit"
-                        onClick={() => {
-                            setDraft(normalizeAppearance(previewAppearance || theme.journalAppearance));
-                            setOpen(true);
-                        }}
+                        onClick={begin}
                     >
                         返回编辑
                     </button>
@@ -567,7 +551,7 @@ const JournalAppearanceButton: React.FC<JournalAppearanceButtonProps> = ({
             <button
                 type="button"
                 id="sully-journal-saved-style-rescue"
-                onClick={reset}
+                onClick={() => void persist(reset)} disabled={saving}
                 aria-label="日记美化挡住了设置按钮，一键恢复原版"
             >
                 ⟲ 日记美化急救：恢复原版
@@ -581,10 +565,7 @@ const JournalAppearanceButton: React.FC<JournalAppearanceButtonProps> = ({
             <button
                 ref={appearanceButtonRef}
                 type="button"
-                onClick={() => {
-                    setDraft(normalizeAppearance(previewAppearance || theme.journalAppearance));
-                    setOpen(true);
-                }}
+                onClick={begin}
                 className={`sully-journal-appearance-button grid place-items-center rounded-full border transition-all active:scale-90 ${
                     compact ? 'h-8 w-8' : 'h-9 w-9'
                 } ${
@@ -598,6 +579,7 @@ const JournalAppearanceButton: React.FC<JournalAppearanceButtonProps> = ({
                 <GearSix size={compact ? 15 : 17} weight="bold" />
             </button>
             {panel}
+            {confirmation}
             {previewRescue}
             {savedStyleRescue}
             {confirmReset && (

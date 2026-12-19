@@ -6,7 +6,8 @@ import { expect, it } from 'vitest';
 // 仅保留已审计的文本消费者；新增 App 不得再接旧文本入口。
 // 多人布局先渲染不带世界书的人设，最终仍走 ContextBuilder 消息管线。
 const legacyTextCalls: Record<string, number> = {
-    'apps/GroupChat.tsx': 1,
+    // 群聊成员档案（导演 / 轮询两种模式共用），世界书另经 buildGroupWorldbookRequest 放置。
+    'utils/groupChat/requestPipeline.ts': 1,
     'apps/GameApp.tsx': 1,
     'components/date/story/StoryTheaterSession.tsx': 2,
     'utils/socialGeneration.ts': 1,
@@ -14,9 +15,7 @@ const legacyTextCalls: Record<string, number> = {
     'apps/MemoryPalaceApp.tsx': 1,
     'utils/memoryPalace/memoryRepair.ts': 1,
     'utils/memoryPalace/roomPlates.ts': 1,
-    // fork 侧先于本门禁存在的文本消费者：上岸计划求职会话与任务结算同样是
-    // 序列化文本契约（不是角色对话），登记在册、次数照常被钉死。
-    'apps/JobHuntApp.tsx': 1,
+    // 任务结算仍使用序列化文本，求职练习已走 buildCharacterRequest。
     'utils/taskSettlement.ts': 1,
 };
 

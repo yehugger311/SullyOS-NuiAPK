@@ -26,15 +26,18 @@ import { DEFAULT_ARCHIVE_PROMPTS } from '../components/chat/ChatConstants';
 import ImpressionPanel from '../components/character/ImpressionPanel';
 import RoomPlatePanel from '../components/character/RoomPlatePanel';
 import MemoryArchivist from '../components/character/MemoryArchivist';
+import { archivePrompt, commitMemorySummary, forceArchiveTargets, summaryDays, summaryInput } from '../utils/memorySummary';
 import MonthlyRecallSetting, { MemoryEyeHelpButton } from '../components/character/MonthlyRecallSetting';
 import { resolveLinkedArchives, useLinkedArchives } from '../utils/memoryPalace/linkedArchive';
 import { updateStoredMemoryNode } from '../utils/memoryPalace/vectorStore';
 import { MemoryNodeDB } from '../utils/memoryPalace/db';
 import ChibiStudio, { ChibiShelfPanel } from '../components/character/ChibiStudio';
 import TokenImg from '../components/os/TokenImg';
+import OverflowRow from '../components/os/OverflowRow';
 import { resolveBlobRefsDeep, migrateDataUrlToRef } from '../utils/blobRef';
 import { characterLaunch } from '../utils/characterLaunch';
 import { safeFetchJson, extractContent } from '../utils/safeApi';
+import { isOutputLimitError, isTruncatedCompletionAtOutputLimit, outputLimitIncompleteMessage, outputLimitShortMessage } from '../utils/outputLimit';
 import { fetchMiniMaxVoices, MiniMaxVoiceItem } from '../utils/minimaxVoice';
 import { resolveMiniMaxApiKey } from '../utils/minimaxApiKey';
 import { normalizeElevenLabsVoiceId, synthesizeSpeechElevenLabsDetailed } from '../utils/elevenLabsTts';
@@ -842,6 +845,7 @@ const Character: React.FC<{ profileCharacterId?: string }> = ({ profileCharacter
               })
           }, 0, 0, { appId: 'character', appName: '神经链接', charId: targetId, charName: formData.name, purpose: '月度核心记忆提炼' });
           const dt = Math.round(performance.now() - t0);
+          if (isTruncatedCompletionAtOutputLimit(data)) throw new Error(outputLimitIncompleteMessage());
           const summary = extractContent(data);
           if (!summary) {
               // 失败时留一条诊断 warn：Gemini 3.1 preview 在某些 prompt 下会静默拒答
@@ -856,15 +860,10 @@ const Character: React.FC<{ profileCharacterId?: string }> = ({ profileCharacter
           }
           const key = `${year}-${month}`;
 
-          // CHECK IF USER SWITCHED
+          await commitMemorySummary(targetId, { kind: 'month', key, expected: formData.refinedMemories?.[key], summary });
           if (editingIdRef.current === targetId) {
-              // Still on same page
-              handleChange('refinedMemories', { ...(formData.refinedMemories || {}), [key]: summary });
               addToast(`${year}年${month}月记忆精炼完成`, 'success');
           } else {
-              // Switched page - Save to DB directly
-              const currentRefined = characters.find(c => c.id === targetId)?.refinedMemories || {};
-              updateCharacter(targetId, { refinedMemories: { ...currentRefined, [key]: summary } });
               addToast('后台任务完成：记忆已保存到原角色', 'success');
           }
       } catch (e: any) { addToast(`精炼失败: ${e.message}`, 'error'); }
@@ -901,6 +900,13 @@ const Character: React.FC<{ profileCharacterId?: string }> = ({ profileCharacter
 
       if (!apiConfig.apiKey || !formData) { addToast('请先配置 API Key', 'error'); return; }
       const targetId = formData.id;
+      const expected = forceArchiveTargets(formData, dateStr);
+      if (expected.length && !await requestConfirm({
+          title: '重新总结当天记忆？',
+          message: `将替换 ${dateStr} 的 ${expected.length} 条归档，含手动修改。`,
+          confirmText: '确认替换',
+          variant: 'warning',
+      })) return;
       try {
           const allMsgs = await DB.getMessagesByCharId(targetId, true);
           // 忽略 hideBeforeMessageId —— 这是强制重总结的关键
@@ -920,25 +926,19 @@ const Character: React.FC<{ profileCharacterId?: string }> = ({ profileCharacter
           const effectivePromptId = overridePromptId || selectedPromptId;
           const templateObj = archivePrompts.find(p => p.id === effectivePromptId) || DEFAULT_ARCHIVE_PROMPTS[0];
           const characterContextInput = { char: formData, user: userProfile };
-          let prompt = '' + '\n\n' + templateObj.content;
-          const sarMemoryBoundary = buildSARMemoryBoundaryInstruction(rawLog);
-          if (sarMemoryBoundary) prompt = `${sarMemoryBoundary}\n\n${prompt}`;
-          prompt = prompt.replace(/\$\{dateStr\}/g, dateStr);
-          prompt = prompt.replace(/\$\{char\.name\}/g, formData.name);
-          prompt = prompt.replace(/\$\{userProfile\.name\}/g, userProfile.name);
-          prompt = prompt.replace(/\$\{rawLog.*?\}/g, rawLog.substring(0, 200000));
+          const prompt = archivePrompt(templateObj.content, dateStr, formData.name, userProfile.name, rawLog);
 
           const data = await safeFetchJson(`${apiConfig.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiConfig.apiKey}` },
               body: JSON.stringify({ model: apiConfig.model, messages: (await ContextBuilder.buildCharacterRequest({ ...characterContextInput, scene: 'memory.summary' }, [{ role: 'user', content: prompt }])), temperature: 0.5, max_tokens: 8000, stream: false }),
+              __sullyFixedOutputLimit: true,
           }, 0, 0, { appId: 'character', appName: '神经链接', charId: targetId, charName: formData.name, purpose: '单日记忆强制归档' });
-          let summary = extractContent(data).replace(/^["']|["']$/g, '');
+          // 半句摘要不存：存成记忆之后补不回来，原来那条也会被它替换掉
+          if (isTruncatedCompletionAtOutputLimit(data)) throw new Error(outputLimitIncompleteMessage(true));
+          const summary = extractContent(data).replace(/^["']|["']$/g, '').trim();
           if (!summary) throw new Error('空响应');
 
-          // upsert：同日期的 mood='archive' 替换；'palace' 自动归档不碰
-          const existing = formData.memories || [];
-          const kept = existing.filter(m => !(m.date === dateStr && (m.mood === 'archive' || !m.mood)));
           const newFrag: MemoryFragment = {
               id: `mem-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
               date: dateStr,
@@ -946,17 +946,10 @@ const Character: React.FC<{ profileCharacterId?: string }> = ({ profileCharacter
               mood: 'archive',
           };
 
-          if (editingIdRef.current === targetId) {
-              handleChange('memories', [...kept, newFrag]);
-          } else {
-              // 用户切角色了 —— 直接写回目标角色
-              const currentMems = characters.find(c => c.id === targetId)?.memories || [];
-              const curKept = currentMems.filter(m => !(m.date === dateStr && (m.mood === 'archive' || !m.mood)));
-              updateCharacter(targetId, { memories: [...curKept, newFrag] });
-          }
+          await commitMemorySummary(targetId, { kind: 'replace', expected, memory: newFrag });
           addToast(`${dateStr} 已强制重新总结`, 'success');
       } catch (e: any) {
-          addToast(`重总结失败: ${e.message || '未知错误'}`, 'error');
+          addToast(isOutputLimitError(e) ? `重总结失败。${outputLimitShortMessage(true)}` : `重总结失败: ${e.message || '未知错误'}`, 'error');
       }
   };
 
@@ -1044,15 +1037,12 @@ const Character: React.FC<{ profileCharacterId?: string }> = ({ profileCharacter
                   mood: memory.mood || '记录',
               };
           });
+          await commitMemorySummary(targetId, { kind: 'import', memories: newMems });
           if (editingIdRef.current === targetId) {
-              handleChange('memories', [...(formData.memories || []), ...newMems]);
               setShowImportModal(false);
               setImportText('');
               addToast(`成功导入 ${newMems.length} 条记忆`, 'success');
           } else {
-              // Background update
-              const currentMems = characters.find(c => c.id === targetId)?.memories || [];
-              updateCharacter(targetId, { memories: [...currentMems, ...newMems] });
               addToast(`后台任务完成：已保存 ${newMems.length} 条导入记忆`, 'success');
           }
       } catch (e: any) { setImportStatus(`错误: ${e.message || '未知错误'}`); addToast('记忆清洗失败', 'error'); } finally { setIsProcessingMemory(false); } 
@@ -1064,53 +1054,35 @@ const Character: React.FC<{ profileCharacterId?: string }> = ({ profileCharacter
         
         const targetId = formData.id; // LOCK ID
         setIsBatchProcessing(true);
-        setBatchProgress('Initializing...');
+        setBatchProgress('准备总结…');
         trackEvent('执行批量记忆总结');
+        let savedCount = 0;
+        let keptCount = 0;
         
         try {
             const msgs = await DB.getMessagesByCharId(targetId, true);
-            const validMsgs = msgs.filter(m => !formData.hideBeforeMessageId || m.id >= formData.hideBeforeMessageId);
-            const msgsByDate: Record<string, any[]> = {};
-            
-            msgs.forEach(m => {
-                const d = new Date(m.timestamp);
-                const year = d.getFullYear();
-                const month = String(d.getMonth() + 1).padStart(2, '0');
-                const day = String(d.getDate()).padStart(2, '0');
-                const dateStr = `${year}-${month}-${day}`;
-                
-                if (batchRange.start && dateStr < batchRange.start) return;
-                if (batchRange.end && dateStr > batchRange.end) return;
-                
-                if (!msgsByDate[dateStr]) msgsByDate[dateStr] = [];
-                msgsByDate[dateStr].push(m);
-            });
-
+            const msgsByDate = summaryDays(msgs, batchRange);
             const dates = Object.keys(msgsByDate).sort();
-            const newMemories: MemoryFragment[] = [];
+            if (!dates.length) {
+                addToast('所选日期没有聊天记录', 'info');
+                return;
+            }
+            let hitOutputLimit = false;
 
-            await injectMemoryPalace(formData);
-            const characterContextInput = { char: formData, user: userProfile };
+            const template = (archivePrompts.find(p => p.id === selectedPromptId) || DEFAULT_ARCHIVE_PROMPTS[0]).content;
+            const characterContextInput = { char: { ...formData }, user: userProfile };
+            await injectMemoryPalace(characterContextInput.char);
 
             for (let i = 0; i < dates.length; i++) {
                 const date = dates[i];
-                setBatchProgress(`Processing ${date} (${i+1}/${dates.length})`);
+                setBatchProgress(`总结中 ${date} (${i+1}/${dates.length})`);
                 
-                const dayMsgs = msgsByDate[date];
-                const timeFmt = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-                const rawLog = dayMsgs
-                    .map(m => formatMessageWithTime(m, formData.name, userProfile.name, timeFmt))
-                    .join('\n');
-
-                // Use selected template (same as ChatApp) with variable substitution
-                const templateObj = archivePrompts.find(p => p.id === selectedPromptId) || DEFAULT_ARCHIVE_PROMPTS[0];
-                let prompt = '' + '\n\n' + templateObj.content;
-                const sarMemoryBoundary = buildSARMemoryBoundaryInstruction(rawLog);
-                if (sarMemoryBoundary) prompt = `${sarMemoryBoundary}\n\n${prompt}`;
-                prompt = prompt.replace(/\$\{dateStr\}/g, date);
-                prompt = prompt.replace(/\$\{char\.name\}/g, formData.name);
-                prompt = prompt.replace(/\$\{userProfile\.name\}/g, userProfile.name);
-                prompt = prompt.replace(/\$\{rawLog.*?\}/g, rawLog.substring(0, 200000));
+                const day = summaryInput(formData, userProfile.name, date, msgsByDate[date], template);
+                if (day.previous) {
+                    keptCount++;
+                    continue;
+                }
+                const prompt = archivePrompt(template, date, formData.name, userProfile.name, day.rawLog);
 
                 let data: any = null;
                 try {
@@ -1122,62 +1094,49 @@ const Character: React.FC<{ profileCharacterId?: string }> = ({ profileCharacter
                             messages: (await ContextBuilder.buildCharacterRequest({ ...characterContextInput, scene: 'memory.summary' }, [{ role: "user", content: prompt }])),
                             max_tokens: 8000,
                             temperature: 0.5
-                        })
+                        }),
+                        __sullyFixedOutputLimit: true,
                     }, 0, 0, { appId: 'character', appName: '神经链接', charId: targetId, charName: formData.name, purpose: '批量记忆总结' });
-                } catch {
-                    // 单天失败软跳过，继续后面的日期（与原 if(response.ok) 的语义一致）
+                } catch (e) {
+                    // 单天失败软跳过，继续后面的日期（与原 if(response.ok) 的语义一致）；输出上限的原因记下来最后说
+                    if (isOutputLimitError(e)) hitOutputLimit = true;
                 }
 
+                // 半句摘要不存，同样算这天失败
+                if (data && isTruncatedCompletionAtOutputLimit(data)) {
+                    hitOutputLimit = true;
+                    data = null;
+                }
                 if (data) {
                     let summary = extractContent(data);
                     summary = summary.replace(/^["']|["']$/g, '').trim();
 
                     if (summary) {
-                        newMemories.push({
-                            id: `mem-${Date.now()}-${newMemories.length}-${Math.random().toString(36).slice(2, 8)}`,
-                            date: date,
-                            summary: summary,
-                            mood: 'auto'
-                        });
+                        await day.save(summary);
+                        savedCount++;
                     }
                 }
                 await new Promise(r => setTimeout(r, 500));
             }
 
             const totalDays = dates.length;
-            const okCount = newMemories.length;
+            const okCount = savedCount + keptCount;
             const toastLevel: 'success' | 'info' | 'error' =
                 okCount === 0 ? 'error' : okCount < totalDays ? 'info' : 'success';
+            const limitNotice = hitOutputLimit ? `。${outputLimitShortMessage(true)}` : '';
+            const kept = keptCount ? `，保留已有 ${keptCount} 天` : '';
             const toastMsg = okCount === 0
-                ? `批量总结失败：${totalDays} 天均未生成记忆（请检查 API/模型）`
+                ? `批量总结失败：${totalDays} 天均未生成记忆${limitNotice || '（请检查 API/模型）'}`
                 : okCount < totalDays
-                    ? `批量总结完成：${okCount}/${totalDays} 天成功（部分失败）`
-                    : `批量总结完成：已生成 ${okCount} 条记忆`;
-
-            if (editingIdRef.current === targetId) {
-                if (okCount > 0) handleChange('memories', [...(formData.memories || []), ...newMemories]);
-                setBatchProgress('Done!');
-                setTimeout(() => {
-                    setIsBatchProcessing(false);
-                    setShowBatchModal(false);
-                    addToast(toastMsg, toastLevel);
-                }, 1000);
-            } else {
-                // Background update
-                if (okCount > 0) {
-                    const currentMems = characters.find(c => c.id === targetId)?.memories || [];
-                    updateCharacter(targetId, { memories: [...currentMems, ...newMemories] });
-                }
-                setIsBatchProcessing(false);
-                setShowBatchModal(false);
-                addToast(`${formData.name}：${toastMsg}`, toastLevel);
-            }
+                    ? `批量总结：已保存 ${savedCount} 天${kept}，失败 ${totalDays - okCount} 天${limitNotice}`
+                    : `批量总结完成：已保存 ${savedCount} 天${kept}`;
+            addToast(editingIdRef.current === targetId ? toastMsg : `${formData.name}：${toastMsg}`, toastLevel);
 
         } catch (e: any) {
-            setBatchProgress(`Error: ${e.message}`);
+            addToast(`批量总结失败: ${e.message}（已保存 ${savedCount} 天）`, 'error');
+        } finally {
             setIsBatchProcessing(false);
-            setShowBatchModal(false);
-            addToast(`批量总结失败: ${e.message}`, 'error');
+            if (editingIdRef.current === targetId) setShowBatchModal(false);
         }
     };
 
@@ -1303,6 +1262,8 @@ ${isInitialGeneration ? `
 
           const data = await safeFetchJson(`${apiConfig.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
               method: 'POST',
+              // parseGeneratedImpression 自己认「达到输出上限」并给了专门的提示
+              __sullyAllowEmptyOutput: true,
               headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiConfig.apiKey}` },
               body: JSON.stringify({
                   model: apiConfig.model,
@@ -1635,14 +1596,14 @@ ${isInitialGeneration ? `
                        <BackButton onClick={handleBack} aria-label="返回角色列表" className="text-slate-600" />
                        <button data-guide={formData.id === 'preset-sully-v2' ? 'sully-message' : undefined} onClick={() => { setActiveCharacterId(formData.id); openApp(AppID.Chat); }} className="text-xs px-3 py-1.5 bg-primary text-white rounded-full font-bold shadow-sm shadow-primary/30 flex items-center gap-1 active:scale-95 transition-transform"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3 h-3"><path d="M3.105 2.288a.75.75 0 0 0-.826.95l1.414 4.926H16.5a.75.75 0 0 1 0 1.5H3.693l-1.414 4.926a.75.75 0 0 0 .826.95 28.897 28.897 0 0 0 15.293-7.155.75.75 0 0 0 0-1.114A28.897 28.897 0 0 0 3.105 2.288Z" /></svg>发消息</button>
                    </div>
-                   <div className="flex gap-5 overflow-x-auto whitespace-nowrap no-scrollbar [&>button]:shrink-0 text-sm font-medium text-slate-400 pl-1">
+                   <OverflowRow className="flex gap-5 overflow-x-auto whitespace-nowrap no-scrollbar [&>button]:shrink-0 text-sm font-medium text-slate-400 pl-1">
                        <button onClick={() => { setDetailTab('identity'); trackEvent('切换角色详情标签页', { tab: 'identity' }); }} className={`pb-2 transition-colors relative ${detailTab === 'identity' ? 'text-slate-800' : ''}`}>设定{detailTab === 'identity' && <div className="absolute bottom-0 left-0 w-full h-0.5 bg-primary rounded-full"></div>}</button>
                        <button onClick={() => { setDetailTab('memory'); trackEvent('切换角色详情标签页', { tab: 'memory' }); }} className={`pb-2 transition-colors relative ${detailTab === 'memory' ? 'text-slate-800' : ''}`}>记忆 ({(formData.memories || []).length}){detailTab === 'memory' && <div className="absolute bottom-0 left-0 w-full h-0.5 bg-primary rounded-full"></div>}</button>
                        <button onClick={() => { setDetailTab('impression'); trackEvent('切换角色详情标签页', { tab: 'impression' }); }} className={`pb-2 transition-colors relative ${detailTab === 'impression' ? 'text-slate-800' : ''}`}>印象{detailTab === 'impression' && <div className="absolute bottom-0 left-0 w-full h-0.5 bg-primary rounded-full"></div>}</button>
                        <button onClick={() => { setDetailTab('plates'); trackEvent('切换角色详情标签页', { tab: 'plates' }); }} className={`pb-2 transition-colors relative ${detailTab === 'plates' ? 'text-slate-800' : ''}`}>门牌{detailTab === 'plates' && <div className="absolute bottom-0 left-0 w-full h-0.5 bg-primary rounded-full"></div>}</button>
                        <button onClick={() => { setDetailTab('chibi'); trackEvent('切换角色详情标签页', { tab: 'chibi' }); }} className={`pb-2 transition-colors relative ${detailTab === 'chibi' ? 'text-slate-800' : ''}`}>手办{detailTab === 'chibi' && <div className="absolute bottom-0 left-0 w-full h-0.5 bg-primary rounded-full"></div>}</button>
                        <button onClick={() => setDetailTab('stats')} className={`pb-2 transition-colors relative ${detailTab === 'stats' ? 'text-slate-800' : ''}`}>角色统计{detailTab === 'stats' && <div className="absolute bottom-0 left-0 w-full h-0.5 bg-primary rounded-full" />}</button>
-                   </div>
+                   </OverflowRow>
                  </div>
                </div>}
                <div className={profileCharacterId ? 'py-3' : 'flex-1 overflow-y-auto p-5 no-scrollbar pb-10'}>
@@ -2403,12 +2364,14 @@ ${isInitialGeneration ? `
                                                    {group && <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-primary/5 text-primary">{group}</span>}
                                                    {bookDisabled && <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-50 text-amber-600">世界书已停用</span>}
                                                    <span className="font-normal text-slate-400">· {books.length} 条</span>
-                                               </summary>
-                                               <div className="px-4 pb-3">
-                                                   <div className="mb-2 flex justify-end"><button type="button" onClick={() => {
+                                                   {/* 只解除本角色的挂载、可再挂回，放在标题行不加二次确认；阻止冒泡以免顺带展开收起 */}
+                                                   <button type="button" onClick={event => {
+                                                       event.preventDefault(); event.stopPropagation();
                                                        const ids = new Set(books.map(book => book.id));
                                                        updateCharacter(formData.id, prev => ({ mountedWorldbooks: (prev.mountedWorldbooks || []).filter(book => !ids.has(book.id)) }));
-                                                   }} className="py-1 text-[11px] text-rose-400">整组取消挂载</button></div>
+                                                   }} className="ml-auto py-1 text-[11px] font-normal text-rose-400">整组取消挂载</button>
+                                               </summary>
+                                               <div className="px-4 pb-3">
                                                    {books.map(wb => <div key={wb.id} className="flex items-start gap-2 border-t border-slate-100 py-2">
                                                        <details className="min-w-0 flex-1" onToggle={event => {
                                                            const open = event.currentTarget.open;
@@ -2420,7 +2383,7 @@ ${isInitialGeneration ? `
                                                            </summary>
                                                            {expandedMountedBookIds.has(wb.id) && <p className="mt-2 whitespace-pre-wrap break-words text-[11px] leading-relaxed text-slate-500">{wb.content}</p>}
                                                        </details>
-                                                       <button type="button" aria-label={'取消挂载 ' + wb.title} onClick={() => unmountWorldbook(wb.id)} className="shrink-0 px-2 text-slate-400">×</button>
+                                                       <button type="button" aria-label={'取消挂载 ' + wb.title} onClick={() => unmountWorldbook(wb.id)} className="shrink-0 px-2 text-xs leading-4 text-slate-400">×</button>
                                                    </div>)}
                                                </div>
                                            </details>

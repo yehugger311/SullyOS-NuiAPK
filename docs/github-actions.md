@@ -4,8 +4,12 @@
 
 ## 工作流一览
 
+[Windows 构建和双端交付](windows-build-deploy.md)由手动工作流控制。`build-windows.yml` 也可被同一提交的 `build-apk.yml` 调用，仅有读取权限。合并两端产物时，用 Android 步骤返回的草稿编号校验草稿标志、提交、APK 附件、安装包来源和 SHA-256 后才附加 Windows 安装包。不会寻找最近一份草稿，也不会发布。
+
 | 文件 | 触发时机 | 作用 |
 |------|----------|------|
+| `check-suite.yml` | 维护者手动触发 | 只读检出提交，在含 Web Locks 的 Node 24.15.0 上分六组各用一个进程跑完整 Vitest 清单。各组分别保留结果，失败时不撤掉其他组 |
+| `build-apk.yml` | 维护者手动触发 | Nui 双通道 APK。重建前验证自更新实际读取的已提交 Worker，重建后验证两个通道的成品启动和逐字节拷贝。核对同库读写、桌面组件刷新、受锁图片、数据库迁移及包内文件树，上传草稿附件 |
 | `pr-labeler.yml` | `pull_request`（打开、更新、重开） | 按改动路径贴模块与平台标签，按有效改动行数贴五档规模标签 |
 | `on-close-cleanup.yml` | `issues` / `pull_request`（关闭） | 摘除 `needs triage`、`needs info`、`needs design` 流程标签 |
 | `pr-lockfile-guard.yml` | `pull_request`（动到 `pnpm-lock.yaml`） | 拦截指向仓库外部目录的本地 `link:` 依赖 |

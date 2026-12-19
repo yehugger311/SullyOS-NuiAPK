@@ -200,6 +200,19 @@ export const CollaborationStore = {
     await commitTransaction(transaction);
   },
 
+  /** null 仅表示窗口及消息都不在本机。已有记录但无权读取时返回 undefined。 */
+  documentText: async (charId:string,sessionId:string,messageId:string,assetId:string) => {
+    const db = await openCollaborationDatabase();
+    const tx = db.transaction([STORE_SESSIONS,STORE_MESSAGES],'readonly');
+    const [session,message] = await Promise.all([
+      requestResult<CollaborationSession>(tx.objectStore(STORE_SESSIONS).get(sessionId)),
+      requestResult<CollaborationMessage>(tx.objectStore(STORE_MESSAGES).get(messageId)),
+    ]);
+    if (!session && !message) return null;
+    if (session?.charId!==charId || message?.sessionId!==sessionId) return;
+    return message.attachments?.find(file=>file.assetId===assetId && file.kind!=='installable')?.extractedText?.trim();
+  },
+
   /**
    * Compute the current character's file cabinet from collaboration messages.
    * The result is metadata-only and deduplicated by assetId, so opening or

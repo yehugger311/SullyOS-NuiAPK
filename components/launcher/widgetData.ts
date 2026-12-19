@@ -1,21 +1,19 @@
+import { useWidgetRead } from './widgetData/useWidgetRead';
 /**
  * 桌面信息组件的取数 Hook。桌面是热路径（docs/performance.md）：每个 Hook 只读自己要的那一点，
  * effect 只依赖角色 id 这类原始值，不依赖整个角色数组，别的角色改个字段不会触发重查。
  * staticPreview（美化分享预览，renderToStaticMarkup）时不跑 effect，直接同步返回示例数据。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useOS } from '../../context/OSContext';
-import { AppID, type CharacterProfile } from '../../types';
-import { DB } from '../../utils/db';
+import { AppID, type CharacterProfile, type Message } from '../../types';
+import { DB, openDB } from '../../utils/db';
+import { readLocalCursor } from '../../utils/localRead';
 import { chatPreviewText, isChatPreviewMessage } from '../../utils/chatMessageVisibility';
-import { CONTRACT_APPOINTMENTS_CHANGED } from '../../utils/contractAppointments';
-import { getDailyScheduleForChar } from '../../utils/dailySchedule';
+import { useDesktopSchedule } from '../../hooks/useDesktopSchedule';
 import { getCurrentScheduleSlotIndex } from '../../utils/scheduleTime';
 import { isScheduleFeatureOn } from '../../utils/scheduleFeature';
 import { homeEmotionEnabled } from '../../utils/homeEmotion';
-import { SCHEDULE_LANDED_EVENT } from '../../utils/scheduleGenerator';
-import { SCHEDULE_CHANGE_EVENT } from '../../utils/scheduleChange';
-import { resolveCharTimeZone } from '../../utils/timezone';
 import { useLocalDateKey } from '../../hooks/useLocalDateKey';
 import { useBlobRefUrl } from '../../utils/blobRef';
 import {
@@ -69,26 +67,20 @@ export type WidgetLastMessage = { text: string; timestamp: number };
  * 返回 undefined = 还在读，null = 没有消息。新消息的信号是 lastMsgTimestamp。
  */
 export function useLastChatMessage(charId: string | undefined, staticPreview: boolean): WidgetLastMessage | null | undefined {
-    const { lastMsgTimestamp, isDataLoaded } = useOS();
-    // 结果带上是哪个角色的，换角色那一瞬间不会先闪一下上一个角色的消息
-    const [loaded, setLoaded] = useState<{ charId: string; value: WidgetLastMessage | null } | null>(null);
-    useEffect(() => {
-        if (staticPreview || !charId || !isDataLoaded) return;
-        let cancelled = false;
-        DB.getRecentMessagesWithCount(charId, 1, isChatPreviewMessage).then(({ messages }) => {
-            if (cancelled) return;
-            const last = messages[0];
-            setLoaded({ charId, value: last ? { text: chatPreviewText(last), timestamp: last.timestamp } : null });
-        }).catch(error => console.warn('Widget last message could not load', error));
-        return () => { cancelled = true; };
-    }, [charId, lastMsgTimestamp, isDataLoaded, staticPreview]);
+    const { lastMsgTimestamp } = useOS();
+    const value = useWidgetRead(staticPreview || !charId ? null : charId, async () => {
+        const [last] = await readLocalCursor<Message>(await openDB(), 'messages', {
+            index:'charId', query:charId!, direction:'prev', limit:1, accept:isChatPreviewMessage,
+        });
+        return last ? { text: chatPreviewText(last), timestamp: last.timestamp } : null;
+    }, { trigger: lastMsgTimestamp });
     const preview = useMemo(() => staticPreview ? previewMessage() : null, [staticPreview]);
-    if (staticPreview) return preview;
-    return loaded && loaded.charId === charId ? loaded.value : undefined;
+    return staticPreview ? preview : value;
 }
 
 export type WidgetScheduleState =
-    | { status: 'noChar' | 'off' | 'loading' | 'empty' }
+    | { status: 'noChar' | 'off' | 'empty' }
+    | { status: 'notice'; label: string }
     | { status: 'ready'; current: ScheduleSlot | null; next: ScheduleSlot | null };
 
 /**
@@ -96,50 +88,20 @@ export type WidgetScheduleState =
  * 日程功能没开时不读库。char 传 null 时不读。
  */
 export function useCharSchedule(char: CharacterProfile | null, staticPreview: boolean): WidgetScheduleState {
-    const { isDataLoaded, virtualTime } = useOS();
+    const { virtualTime } = useOS();
     const enabled = !!char && isScheduleFeatureOn(char);
-    const charId = char?.id;
-    const tzEnabled = char?.customTimezoneEnabled;
-    const tz = char?.customTimezone;
-    const dateKey = useLocalDateKey(resolveCharTimeZone(char));
-    const loadKey = `${charId}|${dateKey}`;
-    const [loaded, setLoaded] = useState<{ key: string; slots: ScheduleSlot[] } | null>(null);
-
-    useEffect(() => {
-        if (staticPreview || !enabled || !charId || !isDataLoaded) return;
-        let cancelled = false;
-        const load = () => {
-            getDailyScheduleForChar({ id: charId, customTimezoneEnabled: tzEnabled, customTimezone: tz })
-                .then(schedule => { if (!cancelled) setLoaded({ key: loadKey, slots: schedule?.slots || [] }); })
-                .catch(error => console.warn('Widget schedule could not load', error));
-        };
-        // 事件里带的日程可能是别的日期的，统一回库按角色今天的日期重读
-        const onChange = (event: Event) => {
-            const detail = (event as CustomEvent<{ charId?: string; charIds?: string[] }>).detail;
-            if (detail?.charId === charId || detail?.charIds?.includes(charId)) load();
-        };
-        load();
-        window.addEventListener(CONTRACT_APPOINTMENTS_CHANGED, onChange);
-        window.addEventListener(SCHEDULE_LANDED_EVENT, onChange);
-        window.addEventListener(SCHEDULE_CHANGE_EVENT, onChange);
-        return () => {
-            cancelled = true;
-            window.removeEventListener(CONTRACT_APPOINTMENTS_CHANGED, onChange);
-            window.removeEventListener(SCHEDULE_LANDED_EVENT, onChange);
-            window.removeEventListener(SCHEDULE_CHANGE_EVENT, onChange);
-        };
-    }, [charId, tzEnabled, tz, loadKey, enabled, isDataLoaded, staticPreview]);
+    const { schedule, notice } = useDesktopSchedule(enabled && !staticPreview ? char : null);
 
     // virtualTime 每分钟变一次，当前时段跟着往前走
     return useMemo<WidgetScheduleState>(() => {
         if (staticPreview) return { status: 'ready', ...PREVIEW_SCHEDULE };
         if (!char) return { status: 'noChar' };
         if (!enabled) return { status: 'off' };
-        if (!loaded || loaded.key !== loadKey) return { status: 'loading' };
-        if (!loaded.slots.length) return { status: 'empty' };
-        return { status: 'ready', ...scheduleCurrentAndNext(loaded.slots, getCurrentScheduleSlotIndex(loaded.slots, char)) };
+        if (notice) return { status: 'notice', label: notice };
+        if (!schedule?.slots.length) return { status: 'empty' };
+        return { status: 'ready', ...scheduleCurrentAndNext(schedule.slots, getCurrentScheduleSlotIndex(schedule.slots, char)) };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [staticPreview, char, enabled, loaded, loadKey, virtualTime]);
+    }, [staticPreview, char, enabled, schedule, notice, virtualTime]);
 }
 
 /** 角色此刻的情绪：只有开了家园情绪的角色才有，取第一个 buff。 */
@@ -150,56 +112,21 @@ export function useCharMood(char: CharacterProfile | null, staticPreview: boolea
 
 /**
  * 本月收支（按设备时间的月份）。流水写入不派发事件，所以挂载时读一次、窗口 focus 时再读一次；
- * 桌面每次从别的 App 回来都会重新挂载。enabled 为 false 时不读。返回 undefined = 还在读。
+ * enabled 为 false 时不读。返回 undefined = 还在读。
  */
 export function useMonthLedger(staticPreview: boolean, enabled = true): WidgetMonthLedger | undefined {
-    const { isDataLoaded } = useOS();
     const monthKey = useLocalDateKey().slice(0, 7);
-    const [loaded, setLoaded] = useState<{ month: string; value: WidgetMonthLedger } | null>(null);
-    useEffect(() => {
-        if (staticPreview || !enabled || !isDataLoaded) return;
-        let cancelled = false;
-        const refresh = async () => {
-            try {
-                // 流水表没有按日期的索引，只能整表读
-                const [transactions, bank] = await Promise.all([DB.getAllTransactions(), DB.getBankState()]);
-                if (cancelled) return;
-                setLoaded({ month: monthKey, value: { currency: bank?.config?.currencySymbol || '¥', ...monthLedgerTotals(transactions, monthKey) } });
-            } catch (error) { console.warn('Widget ledger could not load', error); }
-        };
-        void refresh();
-        window.addEventListener('focus', refresh);
-        return () => { cancelled = true; window.removeEventListener('focus', refresh); };
-    }, [monthKey, enabled, isDataLoaded, staticPreview]);
-    if (staticPreview) return PREVIEW_LEDGER;
-    return loaded && loaded.month === monthKey ? loaded.value : undefined;
+    const ledger = useWidgetRead(staticPreview || !enabled ? null : monthKey, async () => {
+        const [transactions, bank] = await Promise.all([DB.getAllTransactions(), DB.getBankState()]);
+        return { currency: bank?.config?.currencySymbol || '¥', ...monthLedgerTotals(transactions, monthKey) };
+    });
+    return staticPreview ? PREVIEW_LEDGER : ledger;
 }
 
 /** 组件与设置面板共用；指定了 ID 时只从 IndexedDB 读那一条。 */
 export function useWidgetAnniversaryList(enabled: boolean, pinnedId?: string): Anniversary[] | undefined {
-    const { isDataLoaded } = useOS();
-    const [loaded, setLoaded] = useState<{ pinnedId?: string; events: Anniversary[] }>();
-    useEffect(() => {
-        if (!enabled || !isDataLoaded) return;
-        let cancelled = false;
-        let generation = 0;
-        const refresh = async () => {
-            const request = ++generation;
-            try {
-                const events = await DB.getAllAnniversaries(pinnedId);
-                if (!cancelled && request === generation) setLoaded({ pinnedId, events });
-            } catch (error) { console.warn('Widget anniversaries could not load', error); }
-        };
-        void refresh();
-        window.addEventListener('time-contract-changed', refresh);
-        window.addEventListener('focus', refresh);
-        return () => {
-            cancelled = true;
-            window.removeEventListener('time-contract-changed', refresh);
-            window.removeEventListener('focus', refresh);
-        };
-    }, [enabled, isDataLoaded, pinnedId]);
-    return enabled && isDataLoaded && loaded && loaded.pinnedId === pinnedId ? loaded.events : undefined;
+    return useWidgetRead(enabled ? 'anniversary|' + (pinnedId ?? '') : null,
+        () => DB.getAllAnniversaries(pinnedId), { events: ['time-contract-changed'] });
 }
 
 export function useWidgetAnniversary(staticPreview: boolean, enabled = true, pinnedId?: string): AnniversaryPick | null | undefined {

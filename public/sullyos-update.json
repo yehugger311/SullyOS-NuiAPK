@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
-  "versionCode": 30536,
-  "versionName": "3.5.36",
-  "apkUrl": "https://github.com/qegj567-cloud/SullyOS/releases/download/android-v3.5.36/SullyOS-Android-v3.5.36.apk",
-  "sha256": "9da315ff5d9eebcc002b8c7638eefe0098cc54cffd0588f2d05993fd3fc73064",
-  "sizeBytes": 115810964,
-  "publishedAt": "2026-12-10T13:34:26Z",
+  "versionCode": 30543,
+  "versionName": "3.5.43",
+  "apkUrl": "https://github.com/qegj567-cloud/SullyOS/releases/download/android-v3.5.43/SullyOS-Android-v3.5.43.apk",
+  "sha256": "55c43669e523977bd859232adbe4f4b201de3633ee00fd3d3f05e5d32c775a51",
+  "sizeBytes": 118990784,
+  "publishedAt": "2026-12-17T17:43:02Z",
   "releaseNotes": [
-    "聊天相册一次最多可选 10 张图，可以逐张选择原图。语音输入会先确认麦克风已经收到声音。",
-    "导出备份时可选择是否包含 API 密钥。修复备份恢复时旧角色情绪 API 配置覆盖新数据的问题。",
-    "鱼声支持 S3 Pro 和表演指引。见面陪伴可只显示头像，修复咖啡馆部分旧团子头像。",
-    "团子咖啡厅、自定义 App 和决策模型现已进入正式版。"
+    "桌宠可以各自贴边躲藏，拉回一只时，其他桌宠会留在原位。旅行中的桌宠也能坐在小船上跟唱。",
+    "收回桌宠时只收回当前选中的伙伴。长按头像或再点一次已选中的头像，就能确认替换桌宠。",
+    "修复叠加耳发和刘海后眉眼透不出来的问题。从预设套装进入「微调」调整配色时，整套衣服会一起换色，单件仍可单独调整。",
+    "调整聊天输入框的麦克风图标和录音面板外观，让麦克风与旁边的表情图标风格一致。保留原有美化选择器。"
   ]
 }

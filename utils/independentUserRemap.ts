@@ -1,16 +1,23 @@
+import type { JobPlan } from './jobPlans';
 import { createLocalId } from './localId';
 import { collectBlobRefs } from './backupBlobs';
 import { VOYAGE_PHOTO_RETRY_KEY } from './voyage/journalPhotos';
 import { isSharedSpaceKey } from './userSpaces';
 import { VOYAGE_EDITION_PREFIX, VOYAGE_INVITE_PREFIX, VOYAGE_PAIRING_KEY, type TravelInvitation } from './voyage/letter';
 import { isCanaryDeviceStorageKey } from './releaseChannel';
+import { NAV_APPEARANCE_KEY } from './floatingSettings';
 import { RECALL_RECEIPT_PREFIX } from './memoryPalace/recallReceipts';
+import { PET_STATE_KEY } from './desktopPet/petRecord';
+import { isSelfPet } from './desktopPet/self';
+import type { PetState } from './desktopPet/state';
 
 // 「迁入为新用户」改编号规则的唯一一份。整份数据一次改完的 remapIndependentUser（independentUserImport.ts）也调用这里。
 export const newImportedBlobId = () => `b_${Date.now().toString(36)}_${createLocalId().replace(/-/g, '')}`;
 
 /** Connections and pending deliveries belong to the original installation, not the copied history. */
 export const canMigrateLocalKey = (key: string) => key !== VOYAGE_PAIRING_KEY && key !== VOYAGE_PHOTO_RETRY_KEY && !isSharedSpaceKey(key) && !isCanaryDeviceStorageKey(key)
+    && !key.startsWith('chat_recovery_')
+    && key !== NAV_APPEARANCE_KEY
     && !/location|geolocation|latitude|longitude|privacy|user_spaces_catalog|import.*progress|^sully_(?:user_spaces|active_user_space|space_)|amsg|active.?msg|push_|notification_target|pending.*(?:job|result)/i.test(key);
 
 const referenceField = (key: string) => /(?:Ids?|_ids?)$/.test(key)
@@ -33,6 +40,7 @@ export function createIndependentUserRemap(blobIds: Map<string, string>) {
     let pattern: RegExp | null = null;
 
     const remapKey = (key: string) => {
+        if (isSelfPet(key)) return key;
         if (ids.has(key)) return ids.get(key)!;
         // World-home DM IDs sort the two participants; new UUID ordering can be different.
         if (key.startsWith('dm_')) for (const [a, nextA] of charIds) {
@@ -44,6 +52,23 @@ export function createIndependentUserRemap(blobIds: Map<string, string>) {
     const assetId = (id: string) => {
         if (!blobIds.has(id)) blobIds.set(id, newImportedBlobId());
         return blobIds.get(id)!;
+    };
+    /** 引用字段里的一个编号迁入后变成什么。 */
+    const reference = (value: string) => blobIds.get(value) || remapKey(value);
+    // 桌宠阵容和合影里有几处用短字段记参与者，通用的 ...Id / ...Ids 规则认不出。
+    const participant = (id: string) => isSelfPet(id) ? id : charIds.get(id) ?? id;
+    const remapPetParticipants = (state: PetState) => {
+        if (Array.isArray(state.active)) state.active = state.active.map(participant);
+        if (Array.isArray(state.cards)) for (const card of state.cards) {
+            if (Array.isArray(card?.c)) card.c = card.c.map(participant);
+        }
+        for (const pet of Object.values(state.pets ?? {})) {
+            if (pet?.outing?.lead) pet.outing.lead = participant(pet.outing.lead);
+            if (pet?.outing?.mate) pet.outing.mate = participant(pet.outing.mate);
+        }
+        if (Array.isArray(state.journal)) for (const entry of state.journal) {
+            if (entry?.experience?.companion) entry.experience.companion = participant(entry.experience.companion);
+        }
     };
     const walk = (value: any, key = ''): any => {
         if (typeof value === 'string') {
@@ -58,7 +83,7 @@ export function createIndependentUserRemap(blobIds: Map<string, string>) {
             }
             const refs = new Set<string>(); collectBlobRefs(value, refs);
             if (refs.size) return value.replace(/blobref:([A-Za-z0-9_]+)/g, (_all, id) => `blobref:${assetId(id)}`);
-            if (referenceField(key)) return blobIds.get(value) || remapKey(value);
+            if (referenceField(key)) return reference(value);
             return value;
         }
         if (!value || typeof value !== 'object' || opaque(value)) return value;
@@ -66,6 +91,10 @@ export function createIndependentUserRemap(blobIds: Map<string, string>) {
         if ((value.format === 'live2d' || value.format === 'vrm') && value.assetId && !value.builtIn) assetId(value.assetId);
         const result: Record<string, any> = Object.create(null);
         for (const [field, item] of Object.entries(value)) {
+            if (field === 'data' && value.id === PET_STATE_KEY) {
+                result.data = walk(item, PET_STATE_KEY);
+                continue;
+            }
             // Cubism IDs and hand-drawn region IDs refer only to this model, even when they contain a character ID.
             if (value.format === 'live2d' && ['touchGroups', 'touchBindings', 'touchRegions', 'actions', 'activeWardrobeActionId', 'lipSyncParameterIds'].includes(field)) {
                 result[field] = structuredClone(item);
@@ -79,6 +108,10 @@ export function createIndependentUserRemap(blobIds: Map<string, string>) {
         }
         if (key.split('#')[0] === 'widget:calendar' && charIds.has(value.config?.scope)) {
             result.config.scope = charIds.get(value.config.scope);
+        }
+        if (key === PET_STATE_KEY && value.version === 1) remapPetParticipants(result as PetState);
+        if (value.type === 'pet_postcard' && Array.isArray(result.recipe?.c)) {
+            result.recipe.c = result.recipe.c.map(participant);
         }
         return result;
     };
@@ -104,6 +137,8 @@ export function createIndependentUserRemap(blobIds: Map<string, string>) {
             pattern = charIds.size ? new RegExp(`(^|[_:/#-])(${[...charIds.keys()].sort((a, b) => b.length - a.length).map(escape).join('|')})(?=$|[_:/#-])`, 'g') : null;
         },
         newId: (id: string) => ids.get(id),
+        /** 和行里的引用字段同一套改法。给不经通用改写、原样进出的表（自定义 App 的写入记录）单独改它们记着的编号。 */
+        reference,
         /** 主库一行；返回 null 表示这行属于原来那台设备，不迁入。 */
         row(store: string, row: any): any {
             if (store === 'assets' && typeof row.id === 'string' && row.id.startsWith(VOYAGE_EDITION_PREFIX)) {
@@ -115,6 +150,27 @@ export function createIndependentUserRemap(blobIds: Map<string, string>) {
                 return { ...row, id: VOYAGE_EDITION_PREFIX + key.join('/'), data: JSON.stringify({ ...edition, charId: newOwner }) };
             }
             if (store === 'assets' && /user_spaces_catalog|amsg|active.?msg|pending.*(?:job|result)/i.test(row.id)) return null;
+            // 计划、岗位和简历在新库中保留原编号。只换负责人的编号，不能把同名岗位或消息角色一起换掉。
+            if (store === 'job_profile') {
+                if (row.id === 'plans') return { ...row, entries: row.entries.map((plan: JobPlan) => ({
+                    ...plan, roles: Object.fromEntries(Object.entries(plan.roles).map(([id, access]) =>
+                        [charIds.get(id) ?? id, { ...access, enabled: false, ...(access.autoOrganize && {autoOrganize:false}) }])),
+                })) };
+                if (row.role) return { ...row, role: charIds.get(row.role) ?? row.role };
+                if (/^(match|check-in)\//.test(row.id)) {
+                    const parts = row.id.split('/');
+                    const owner = charIds.get(decodeURIComponent(parts[2]));
+                    if (owner) parts[2] = encodeURIComponent(owner);
+                    return { ...row, id: parts.join('/') };
+                }
+                return row;
+            }
+            if (store === 'job_sessions' || store === 'job_positions' || store === 'job_notes') {
+                const job = { ...row, charId: charIds.get(row.charId) ?? row.charId };
+                if (row.pendingReview) job.pendingReview = { ...row.pendingReview, charId: job.charId };
+                return job;
+            }
+            if (store === 'job_resumes') return row;
             const copy = walk(row);
             if (store === 'char_wallets' && Array.isArray(copy.accounts)) {
                 const reserves = copy.accounts.filter((account: {id:string}) => account.id.startsWith('voyage-reserve/'));
@@ -124,6 +180,10 @@ export function createIndependentUserRemap(blobIds: Map<string, string>) {
                     for (const reserve of reserves) cash.balance = Math.round((cash.balance + reserve.balance) * 1000) / 1000;
                     copy.accounts = copy.accounts.filter((account:{id:string}) => !account.id.startsWith('voyage-reserve/'));
                 }
+            }
+            if (store === 'char_homes') {
+                delete copy.autoSupplySince;
+                delete copy.reviewProgress;
             }
             if (store === 'assets' && typeof row.id === 'string' && row.id.startsWith(VOYAGE_INVITE_PREFIX)
                 && typeof copy.data === 'string') {
@@ -155,6 +215,7 @@ export function createIndependentUserRemap(blobIds: Map<string, string>) {
                 copy.activeMsg2Config = { ...copy.activeMsg2Config, enabled: false, instantChatEnabled: false, tasks: [] };
                 delete copy.activeMsg2Config.lastSyncedAt; delete copy.activeMsg2Config.lastError;
                 // Imported history must not trigger catch-up replies on the first reload.
+                if (copy.jobHuntEnabled) copy.jobHuntEnabled = false;
                 if (copy.awayMessage) copy.awayMessage = { ...copy.awayMessage, enabled: false };
                 if (copy.dateLeaveReminder) copy.dateLeaveReminder = { ...copy.dateLeaveReminder, enabled: false };
             }

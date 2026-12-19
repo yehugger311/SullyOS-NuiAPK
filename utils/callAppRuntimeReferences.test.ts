@@ -32,7 +32,24 @@ describe('CallApp runtime references', () => {
     ]) {
       expect(source).toContain(`trackEvent('${eventName}'`);
     }
-    expect(source).toMatch(/const beginSelectedCall[\s\S]*?trackEvent\('发起通话'\)/);
+    const start = source.slice(source.indexOf('const startCallSession ='),source.indexOf('const beginSelectedCall ='));
+    expect(start).toContain("trackEvent('发起通话')");
+    expect(source).toMatch(/const beginSelectedCall[\s\S]*?startCallSession\(\);/);
+    const interview = source.slice(source.indexOf('const callAutoConsumedRef ='),source.indexOf('const isListeningRef ='));
+    expect(interview).toContain('callLockFor(ch.id)');
+    expect(interview).toContain('suspendedCall ||');
+    expect(interview).toContain('startCallSession();');
+    expect(interview).not.toContain('startUserCamera(');
+    expect(source).toContain("const callMode = activeScene?.mode ?? preferredMode;");
+    expect(source).toContain("localStorage.setItem('sully-call-mode-v1', preferredMode)");
+  });
+
+  it('caps history images with the private-chat budget before sending', () => {
+    // 不设上限时，图多的角色一接通通话就会把 iOS 网页进程内存撑爆。
+    const source = readFileSync(path.resolve(__dirname, '../apps/CallApp.tsx'), 'utf8');
+
+    expect(source).toContain("import { fitChatImagesToBudget } from '../utils/chatImageBudget'");
+    expect(source).toMatch(/const buildHistoryMessages = async[\s\S]*?return fitChatImagesToBudget\(\[\.\.\.apiMessages,/);
   });
 
   it('routes every memory-palace trigger through the defined call hook', () => {
@@ -52,7 +69,7 @@ describe('CallApp runtime references', () => {
     expect(source).toContain("await requestAssistantReply(modelInput, userDbId, pendingTouchesForTurn, true, userCameraSnapshotForTurn, audioBlob)");
     expect(source).toContain("{sendingBusy ? '…' : '说'}");
     expect(source).toContain('setDraftInput(draftPrefix + t)');
-    expect(source).toMatch(/const beginSelectedCall[\s\S]*?setViewMode\('in-call'\);\s+setCallStartedAt\(Date\.now\(\)\);\s+setCallState\('listening'\);/);
+    expect(source).toMatch(/const startCallSession[\s\S]*?setViewMode\('in-call'\);\s+setCallStartedAt\(Date\.now\(\)\);\s+setCallState\('listening'\);/);
     expect(source).toContain('fireIdleNudge');
     expect(source).toContain('idleNudgeCountRef');
     expect(source).toContain('电话刚接通。你先开口');

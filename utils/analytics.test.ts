@@ -15,6 +15,43 @@ const WEBSITE_ID = '00000000-0000-0000-0000-000000000000';
 const NOTICE_KEY = 'sullyos_notice_analytics_v1';
 const DISCLAIMER_KEY = 'sullyos_disclaimer_accepted';
 
+it('家园入住只记录生成与补全结果，不上传房间和活动', () => {
+    const code = readFileSync(path.resolve(__dirname, '../apps/room3d/Home3DSetupEntry.tsx'), 'utf8');
+    expect(code.match(/trackEvent\([^)]*\)/g)).toEqual([
+        "trackEvent(repair ? '家园补全日程位置' : '家园生成日程')",
+        "trackEvent(repair ? '家园补全日程位置失败' : '家园生成日程失败')",
+    ]);
+});
+
+it('日程跳转旅迹不上传行程编号或角色',()=>{
+    const source=readFileSync(path.resolve(__dirname,'../components/schedule/ScheduleCard.tsx'),'utf8');
+    expect(source.match(/trackEvent\([^)]*\)/g)).toEqual(["trackEvent('从日程打开行程册')"]);
+});
+
+it('栖居补记和来源只记录固定动作与结果，不带原话、物品或日期',()=>{
+    const code=['../apps/SmartHomeApp.tsx','../components/home/HomeChatReview.tsx']
+        .map(file=>readFileSync(path.resolve(__dirname,file),'utf8')).join('\n');
+    expect(code.match(/trackEvent\([^)]*\)/g)?.sort()).toEqual([
+        ...['手动核对补给失败','保存栖居记录失败','查看栖居来源','查看栖居来源失败','查看栖居来源失败','忽略栖居补记','忽略栖居补记失败'].map(name=>"trackEvent('"+name+"')"),
+        "trackEvent(result.changed ? '手动核对补给' : '手动核对补给失败')",
+        "trackEvent(result.changed ? '保存栖居记录' : '保存栖居记录失败')",
+    ].sort());
+});
+
+it('求职委托和练习事件限固定动作与结果，不携带岗位、正文、用户标识或错误原文',()=>{
+    const code=['../apps/JobHuntApp.tsx','./jobDirectives.ts','./jobCheckIn.ts','./jobPractice.ts','./jobArchive.ts',
+        ...['JobHuntPanelModal','JobAgenda','JobInbox','JobReview','JobArchivePanel','JobPositionRecords'].map(f=>'../components/chat/'+f+'.tsx')]
+        .map(file=>readFileSync(path.resolve(__dirname,file),'utf8')).join('\n');
+    expect(code).toContain("const 操作 = dismiss ? '退回' : move ? '改归' : '变更';");
+    expect(code.match(/trackEvent\([^)]*\)/g)?.sort()).toEqual([
+        ...['归档并新建求职计划','切换求职计划','保存求职计划失败','保存求职设置失败','文字面试出题','文字面试出题失败',
+            '查看岗位记录','完成求职待办','完成求职待办失败','求职资料入岗','求职资料入岗失败'].map(name=>"trackEvent('"+name+"')"),
+        "trackEvent('核对求职资料',{操作,结果:'成功'})","trackEvent('核对求职资料',{操作,结果:'失败'})",
+        "trackEvent('导出求职整理包',{结果:result==='cancelled'?'取消':result==='shared'?'已分享':'已下载'})",
+        "trackEvent('导出求职整理包',{结果:'失败'})",
+    ].sort());
+});
+
 it('Live2D 校准只统计进入、实际保存和固定的识别结果', () => {
     const panel = readFileSync(path.resolve(__dirname, '../components/call/Live2DTouchCalibration.tsx'), 'utf8');
     expect(panel.match(/trackEvent\([^)]*\)/g)?.sort()).toEqual([
@@ -172,12 +209,34 @@ async function loadModule(configured: boolean, slot: Slot = 'data-scale') {
     }
 }
 
+it('更改悬浮球样式只统计固定动作、结果和失败原因', async () => {
+    installFakeDom({ withUmami: true });
+    await loadModule(true);
+    const { trackBallAppearance } = await import('./navigationSettingsAnalytics');
+    trackBallAppearance('#c0ffee' as never, '成功');
+    trackBallAppearance('传图', 'private-file.png' as never);
+    trackBallAppearance('改色', '成功');
+    trackBallAppearance('传图', '开始');
+    trackBallAppearance('传图', '处理失败');
+    trackBallAppearance('恢复默认', '保存失败');
+    expect(tracked).toEqual([
+        ['更改悬浮球样式', { 动作: '改色', 结果: '成功' }],
+        ['更改悬浮球样式', { 动作: '传图', 结果: '开始' }],
+        ['更改悬浮球样式', { 动作: '传图', 结果: '失败', 原因: '图片处理' }],
+        ['更改悬浮球样式', { 动作: '恢复默认', 结果: '失败', 原因: '本机保存' }],
+    ]);
+});
+
 it('keeps diary and contract activity off the shared canary Umami site', async () => {
     vi.doMock('./releaseChannel', async importOriginal => ({ ...await importOriginal<typeof import('./releaseChannel')>(), RELEASE_CHANNEL:'canary' }));
     try {
         installFakeDom({withUmami:true});
         const analytics = await loadModule(true, 'contracts');
         analytics.trackDiaryEvent('记录生活条目', {module:'period'});
+        analytics.trackDiaryEvent('编辑生活条目', {action:'split',outcome:'success'});
+        analytics.trackDiaryEvent('保存药盒计划', {action:'update',outcome:'success'});
+        analytics.trackDiaryEvent('维护固定运动项目', {action:'delete',outcome:'success'});
+        analytics.trackDiaryEvent('运动打卡结果', {mode:'plan',outcome:'write_failed'});
         analytics.trackDiaryEvent('打开时光契约');
         expect(analytics.shouldReportSnapshot('contracts')).toBe(false);
         expect(tracked).toEqual([]);

@@ -57,12 +57,13 @@ export const WORLDBOOK_SCENE_CATEGORIES = [
             { id: 'offline.outing', label: '同行' },
             { id: 'offline.home3d', label: '3D 小屋' },
             { id: 'offline.companion', label: '桌面陪伴' },
+            { id: 'offline.desktopPet', label: '随行桌宠' },
             { id: 'offline.room', label: '小小窝' },
         ],
     },
     {
         id: 'apps', label: '其他 App 玩法', subs: [
-            { id: 'apps.storyTheater', label: '见面·剧情', appManaged: true },
+            { id: 'apps.storyTheater', label: '见面 剧情', appManaged: true },
             { id: 'apps.trpg', label: '跑团' },
             { id: 'apps.spark', label: 'Spark' },
             { id: 'apps.friendFeed', label: '哔哔' },
@@ -71,6 +72,7 @@ export const WORLDBOOK_SCENE_CATEGORIES = [
             { id: 'apps.dream', label: '梦境' },
             { id: 'apps.schedule', label: '日程' },
             { id: 'apps.scheduleTheater', label: '日程小剧场' },
+            { id: 'apps.jobHunt', label: '上岸计划' },
             { id: 'apps.timeContract', label: '时光契约' },
             { id: 'apps.voyage', label: '旅迹' },
             { id: 'apps.music', label: '听歌' },
@@ -81,15 +83,15 @@ export const WORLDBOOK_SCENE_CATEGORIES = [
             { id: 'apps.novel', label: '笔友会' },
             { id: 'apps.lifeSim', label: '都市人生' },
             { id: 'apps.freeRoam', label: '自由活动' },
-            { id: 'apps.vrFreeRoam', label: '彼方·自由活动' },
-            { id: 'apps.vrTheater', label: '彼方·剧院' },
-            { id: 'apps.vrChipNote', label: '彼方·芯片随笔' },
+            { id: 'apps.vrFreeRoam', label: '彼方 自由活动' },
+            { id: 'apps.vrTheater', label: '彼方 剧院' },
+            { id: 'apps.vrChipNote', label: '彼方 芯片随笔' },
             { id: 'apps.worldHome', label: '家园' },
             { id: 'apps.memoryDive', label: '记忆潜行' },
-            { id: 'apps.like520', label: '特别时光·520' },
-            { id: 'apps.qixi', label: '特别时光·七夕' },
-            { id: 'apps.valentine', label: '特别时光·情人节' },
-            { id: 'apps.whiteDay', label: '特别时光·白色情人节' },
+            { id: 'apps.like520', label: '特别时光 520' },
+            { id: 'apps.qixi', label: '特别时光 七夕' },
+            { id: 'apps.valentine', label: '特别时光 情人节' },
+            { id: 'apps.whiteDay', label: '特别时光 白色情人节' },
             { id: 'apps.customApps', label: '自定义 App' },
             { id: 'apps.bank', label: '存钱罐', hidden: true },
             { id: 'apps.handbook', label: '手账', hidden: true },
@@ -171,7 +173,7 @@ export const getWorldbookSceneRows = (categoryId: WorldbookSceneCategoryId): Wor
     }));
     const hidden = category.subs.filter(sub => sub.hidden);
     if (hidden.length) rows.push({
-        key: `${category.id}.other`, label: '其他', summaryLabel: `${category.label}·其他`,
+        key: `${category.id}.other`, label: '其他', summaryLabel: `${category.label} 其他`,
         sceneIds: hidden.map(sub => sub.id as WorldbookSceneId), appManaged: false,
     });
     return rows;

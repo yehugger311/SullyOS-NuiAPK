@@ -20,6 +20,14 @@ import { fileURLToPath } from 'node:url';
 const read = (relative: string) =>
   readFileSync(fileURLToPath(new URL(relative, import.meta.url)), 'utf8');
 
+it('角色从库里删除成功后才放弃对应的即时回复，客户端代码不进入共享数据库', () => {
+  const src = read('../context/OSContext.tsx');
+  const remove = src.indexOf('await DB.deleteCharacter(id');
+  expect(remove).toBeGreaterThan(0);
+  expect(src.indexOf('abandonCharacterReplies(id);')).toBeGreaterThan(remove);
+  expect(read('./db.ts')).not.toContain("'./amsgInstantChat'");
+});
+
 const chatAiSrc = read('../hooks/useChatAI.ts');
 const chatSrc = read('../apps/Chat.tsx');
 const settingsSrc = read('../components/settings/ActiveMsgGlobalSettingsModal.tsx');
@@ -222,14 +230,14 @@ describe('useChatAI 的分流接缝', () => {
     expect(branchSrc()).toMatch(/temperature:\s*baseReqBody\.temperature/);
   });
 
-  it('作废回执在 202 之后只记账不销账（受理 ≠ 角色读到过）', () => {
+  it('即时对话提交只记账，落库后才销作废回执', () => {
     // 202 只说明云端收下了。那一轮照样可能空输出被判 skip-push、或 fire 重试打光标 failed，
     // 回执不会重新注入——用户只收到「[即时对话没能完成…]」并重发，而重发那一轮已经没有
     // 回执可注入，角色永远不知道那条任务被作废过，聊天里许下的承诺就这么消失。
     // 正确时机是回复真的落库之后（跟本地路径同一口径），所以这里只落台账。
     const branch = branchSrc();
     expect(branch).not.toContain('markExpiredNoticesNotified');
-    expect(branch).toMatch(/instantChatResult\.ok[\s\S]{0,800}stageInstantChatExpiredNotices/);
+    expect(branch).toMatch(/expiredNoticeIds:\s*amsg2ExpiredIds|instantChatResult\.ok[\s\S]{0,800}stageInstantChatExpiredNotices/);
   });
 
   // ★ SAR 模块回合上云的回归守卫。
@@ -259,14 +267,17 @@ describe('useChatAI 的分流接缝', () => {
     expect(routing).toContain("skipReason === 'sar-module-worker-unverified'");
   });
 
-  it('SAR 快照随 sendInstantChatTurn 上云，目标取自喂 prompt 的同一份 contextMsgs', () => {
+  it('SAR 快照随 sendInstantChatTurn 上云，本地与云端的目标均取自模型实际看到的消息', () => {
     const branch = branchSrc();
     expect(branch).toContain('buildAmsgSarModuleSnapshot({');
     expect(branch).toContain('sarModule: amsgSarSnapshot');
     // USER_SURFACE 目标必须和 buildChatRequestPayload 的 historyMsgs 是同一个变量，
     // 不然快照里的 id 和模型看到的列表对不上，外显会贴错消息。
-    expect(chatAiSrc).toMatch(/historyMsgs:\s*contextMsgs,\s*\n\s*recentMsgsHint:/);
-    expect(branch).toMatch(/historyMsgs:\s*contextMsgs/);
+    expect(chatAiSrc).toMatch(/let requestHistory\s*=\s*contextMsgs;/);
+    expect(chatAiSrc).toMatch(/requestHistory\s*=\s*input.history;/);
+    expect(chatAiSrc).toMatch(/historyMsgs:\s*requestHistory,\s*\n\s*recentMsgsHint:/);
+    expect(branch).toMatch(/historyMsgs:\s*requestHistory,/);
+    expect(chatAiSrc).toMatch(/selectSARUserSurfaceTargets\(requestHistory,\s*char.id,\s*sarModulePlan.user\)/);
     // 重掷：效果照用、不推进回合，和本地路径那句 if (!skipEmotionInjection) 同一个值。
     expect(branch).toMatch(/reroll:\s*skipEmotionInjection/);
     // 本轮用户消息的选法两条路共用一个函数，落点不会分家。
@@ -313,7 +324,8 @@ describe('Chat 界面的「正在输入…」', () => {
     expect(chatSrc).toContain('getInstantChatPending');
     expect(chatSrc).toContain('AMSG_INSTANT_CHAT_PENDING_EVENT');
     // 只订阅事件、不读一次现状的话，重开应用时灯是灭的（记录还在，回复还没到）。
-    expect(chatSrc).toMatch(/const sync = \(\) => setInstantChatPending\(/);
+    expect(chatSrc).toMatch(/const sync = \(\) => setInstantRound\(activeCharacterId \? getInstantChatPending\(activeCharacterId\)/);
+    expect(chatSrc).toMatch(/instantRound\.unconfirmed \|\| instantRound\.queryFailed/);
   });
 
   it('三个点的显示条件带上它（isTyping 在 POST 完就灭了）', () => {

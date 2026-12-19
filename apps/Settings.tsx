@@ -1,6 +1,9 @@
 import {useApiStations} from '../hooks/useApiStations';
 import {slotFromPreset} from '../utils/apiSlots';
 import BackupProgressDialog from '../components/settings/BackupProgressDialog';
+import DatabaseRescue from '../components/DatabaseRescue';
+import { isLargeValueReadError } from '../utils/indexedDbRead';
+import type { RescueExportOptions } from '../utils/userSpaceBackup';
 import AutoBackupSettings from '../components/settings/AutoBackupSettings';
 import { isAutoBackupSupported } from '../utils/autoBackup';
 import { ApiInput, ApiTextarea, ApiSecretInput } from '../components/settings/ApiInput';
@@ -25,7 +28,7 @@ import VoicePromptEditor from '../components/settings/VoicePromptEditor';
 import DialogueApiFields from '../components/settings/DialogueApiFields';
 import DemoModelRow from '../components/settings/DemoModelRow';
 import { pickDialogueApi } from '../utils/characterApi';
-import { describeImageWithVisionApi, VISION_API_TEST_IMAGE_DATA_URL, visionApiConfigFromPreset } from '../utils/visionApi';
+import { describeImageWithVisionApi, isVisionApiReady, VISION_API_TEST_IMAGE_DATA_URL, visionApiConfigFromPreset } from '../utils/visionApi';
 import { llmApiType, normalizeLlmBaseUrl, type LlmApiType } from '../utils/llmEndpoint';
 import { fetchLlm } from '../utils/anthropicApi';
 import DialogueApiStatus from '../components/settings/DialogueApiStatus';
@@ -58,6 +61,7 @@ import { useLocalBackHandler } from '../hooks/useLocalBackHandler';
 import { ActiveMsgSettingsEntry, ActiveMsgSettingsPages, type AmsgSettingsPage } from '../components/settings/ActiveMsgSettings';
 import { loadUserLocationConfig, type UserLocationConfig } from '../utils/userLocationPrivacy';
 import { saveUserLocationConfig } from '../utils/userLocation';
+import { defaultNewsPlatforms, locationSettingsChanged, realtimeSettingsChanged } from '../utils/realtimeSettingsDraft';
 import { consumeHolidaySettings, hasHolidaySettingsRequest, type UserHolidayConfig } from '../utils/userHolidays';
 import { NotionManager, FeishuManager, RealtimeContextManager } from '../utils/realtimeContext';
 import { normalizeFreeWeatherSource } from '../utils/realtimeWorldCore';
@@ -101,6 +105,8 @@ import {
 import { flushAmsg2AfterReenable, setAmsg2GlobalEnabled } from '../utils/amsgGlobalSwitch';
 import VersionInfo from '../components/settings/VersionInfo';
 import LegalAboutLinks from '../components/legal/LegalAboutLinks';
+import Amsg2RescueGuidePage from '../components/Amsg2RescueGuidePage';
+import { createPortal } from 'react-dom';
 import DevDebugAboutRow from '../components/settings/DevDebugAboutRow';
 import SullySupportEntry, { SupportIcon } from '../components/settings/SullySupportEntry';
 import ApiCallLogModal from '../components/settings/ApiCallLogModal';
@@ -633,7 +639,7 @@ const Settings: React.FC = () => {
   const section = entry && settingsShortcutSection(entry);
   const {
       apiConfig, updateApiConfig, closeApp, availableModels, setAvailableModels,
-      theme, updateTheme, resetAppearance,
+      theme, commitTheme, resetAppearance,
       exportSystem, importSystem, addToast, showError, resetSystem, updateCharacter,
       apiPresets, addApiPreset, updateApiPreset, removeApiPreset, savePresets,
       sysOperation, // Get progress state
@@ -778,6 +784,7 @@ const Settings: React.FC = () => {
   const [showVisionModelModal, setShowVisionModelModal] = useState(false);
   const [visionModelFilter, setVisionModelFilter] = useState('');
   const [showExportModal, setShowExportModal] = useState(false); // Used for completion now
+  const [rescueOptions, setRescueOptions] = useState<RescueExportOptions | null>(null);
   const [exportController, setExportController] = useState<AbortController | null>(null);
   const [exportMissingAssets, setExportMissingAssets] = useState<BackupMissingAsset[]>([]);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
@@ -850,7 +857,10 @@ const Settings: React.FC = () => {
     if (!ok) return;
     trackEvent('使用外观急救', { 操作: '还原全部聊天白框' });
     let n = 0;
-    if (theme.chatChromeCustomCss) { updateTheme({ chatChromeCustomCss: '' }); n++; }
+    if (theme.chatChromeCustomCss) {
+      try { await commitTheme({ chatChromeCustomCss: '' }); n++; }
+      catch { addToast('全局白框未能还原，请检查本机存储空间', 'error'); return; }
+    }
     (characters || []).forEach((c: any) => {
       if (c?.chromeCustomCss) { updateCharacter(c.id, { chromeCustomCss: '' } as any); n++; }
     });
@@ -865,7 +875,8 @@ const Settings: React.FC = () => {
     });
     if (!ok) return;
     trackEvent('使用外观急救', { 操作: '重置交换日记美化' });
-    await updateTheme({ journalAppearance: undefined });
+    try { await commitTheme({ journalAppearance: undefined }); }
+    catch { addToast('日记样式未能还原，请检查本机存储空间', 'error'); return; }
     addToast('已从系统设置还原交换日记原版样式', 'success');
   };
 
@@ -942,6 +953,9 @@ const Settings: React.FC = () => {
   // 实时感知配置的本地状态
   const [rtWeatherEnabled, setRtWeatherEnabled] = useState(realtimeConfig.weatherEnabled);
   const [rtUserLocation, setRtUserLocation] = useState<UserLocationConfig>(() => { try { return loadUserLocationConfig(); } catch { return { enabled: false, regions: [] }; } });
+  // 定位和连接测试可以单独保存。只在对应写入成功后推进基准，避免刷新权限时覆盖其他草稿。
+  const savedLocation = useRef(rtUserLocation);
+  const savedRealtime = useRef(realtimeConfig);
   const [rtUserLocationPage, setRtUserLocationPage] = useState<UserLocationSettingsPage>(holidaySettingsFocus ? 'holidays' : 'location');
   const [rtUserLocationBusy, setRtUserLocationBusy] = useState(false);
   useSettingsFocus('location', () => {
@@ -951,8 +965,9 @@ const Settings: React.FC = () => {
   const primaryAwarenessPage = rtUserLocationPage === 'location' || rtUserLocationPage in awarenessSections;
   const awarenessGroup = awarenessGroups.find(group => group.pages.some(id => id === rtUserLocationPage)) ?? awarenessGroups[0];
   const resetRealtimeDraftFromSaved = () => {
+      const realtimeConfig = savedRealtime.current;
       setRtWeatherEnabled(realtimeConfig.weatherEnabled);
-      setRtUserLocation(() => { try { return loadUserLocationConfig(); } catch { return { enabled: false, regions: [] }; } });
+      setRtUserLocation(savedLocation.current);
       setRtUserHolidays({ ...(realtimeConfig.userHolidays || { enabled: false, countryCode: '' }) });
       setRtWeatherKey(realtimeConfig.weatherApiKey);
       setRtWeatherFreeSource(normalizeFreeWeatherSource(realtimeConfig.weatherFreeSource));
@@ -960,7 +975,12 @@ const Settings: React.FC = () => {
       setRtWeatherCity(realtimeConfig.weatherCity);
       setRtNewsEnabled(realtimeConfig.newsEnabled);
       setRtNewsApiKey(realtimeConfig.newsApiKey || '');
-      setRtNewsPlatforms(realtimeConfig.newsPlatforms || ['weibo', 'zhihu', 'baidu', 'bilibili', 'douyin']);
+      setRtNewsPlatforms(realtimeConfig.newsPlatforms || defaultNewsPlatforms);
+      setRtRssUrls(realtimeConfig.rssUrls || []);
+      setRtRssCustom(realtimeConfig.rssCustom || []);
+      setRtRssEditingIdx(null);
+      setRtRssCustomName('');
+      setRtRssCustomUrl('');
       setRtNotionEnabled(realtimeConfig.notionEnabled);
       setRtNotionKey(realtimeConfig.notionApiKey);
       setRtNotionDbId(realtimeConfig.notionDatabaseId);
@@ -977,19 +997,33 @@ const Settings: React.FC = () => {
       setRtXhsMcpEnabled(realtimeConfig.xhsMcpConfig?.enabled || false);
       setRtXhsMode(isLoc ? 'local' : 'lite');
       setRtXhsLocalUrl(isLoc ? storedUrl : 'http://localhost:18060/mcp');
+      setRtXhsBridgeToken(realtimeConfig.xhsMcpConfig?.bridgeToken || '');
       setRtXhsNickname(realtimeConfig.xhsMcpConfig?.loggedInNickname || '');
       setRtXhsUserId(realtimeConfig.xhsMcpConfig?.loggedInUserId || '');
       setRtXhsCookie(realtimeConfig.xhsMcpConfig?.cookie || '');
       setRtXhsPlatform(realtimeConfig.xhsMcpConfig?.platform);
   };
-  const closeRealtimePage = () => {
+  const leaveRealtimePage = () => {
+      setShowRealtimeModal(false);
+      if (entry === 'location') floating?.close();
+  };
+  const closeRealtimePage = async () => {
       if (rtUserLocationBusy) return;
-      if (!primaryAwarenessPage) setRtUserLocationPage(getUserLocationParentPage(rtUserLocationPage));
-      else {
-          resetRealtimeDraftFromSaved();
-          setShowRealtimeModal(false);
-          if (entry === 'location') floating?.close();
+      if (!primaryAwarenessPage) {
+          setRtUserLocationPage(getUserLocationParentPage(rtUserLocationPage));
+          return;
       }
+      const editing = rtRssEditingIdx === null ? null : rtRssCustom[rtRssEditingIdx];
+      const changed = rtRssCustomName.trim() || rtRssCustomUrl.trim()
+          || (editing && (rtRssEditName !== editing.name || rtRssEditUrl !== editing.url))
+          || locationSettingsChanged(savedLocation.current, rtUserLocation)
+          || realtimeSettingsChanged(savedRealtime.current, getRealtimeUpdates(), XHS_LITE_URL);
+      if (changed && !await requestConfirm({
+          title: '放弃未保存的修改？', message: '已保存的设置会保留。',
+          confirmText: '放弃修改', cancelText: '继续编辑', variant: 'danger',
+      })) return;
+      resetRealtimeDraftFromSaved();
+      leaveRealtimePage();
   };
   const [rtUserHolidays, setRtUserHolidays] = useState<UserHolidayConfig>(() => ({ ...(realtimeConfig.userHolidays || { enabled: false, countryCode: '' }), ...(holidaySettingsFocus ? { enabled: true } : {}) }));
   const [rtWeatherKey, setRtWeatherKey] = useState(realtimeConfig.weatherApiKey);
@@ -1000,7 +1034,7 @@ const Settings: React.FC = () => {
   const [rtNewsApiKey, setRtNewsApiKey] = useState(realtimeConfig.newsApiKey || '');
   const [rtBraveOpen, setRtBraveOpen] = useState(false);
   const [elevenAdvancedOpen, setElevenAdvancedOpen] = useState(false);
-  const [rtNewsPlatforms, setRtNewsPlatforms] = useState<string[]>(realtimeConfig.newsPlatforms || ['weibo', 'zhihu', 'baidu', 'bilibili', 'douyin']);
+  const [rtNewsPlatforms, setRtNewsPlatforms] = useState<string[]>(realtimeConfig.newsPlatforms || defaultNewsPlatforms);
   const [rtRssUrls, setRtRssUrls] = useState<string[]>(realtimeConfig.rssUrls || []);
   const [rtRssCustom, setRtRssCustom] = useState<{ url: string; name: string; enabled?: boolean }[]>(realtimeConfig.rssCustom || []);
   const [rtRssCustomName, setRtRssCustomName] = useState('');
@@ -1379,6 +1413,8 @@ const Settings: React.FC = () => {
   const [statusMsg, setStatusMsg] = useState('');
   const importInputRef = useRef<HTMLInputElement>(null);
   const independentImportInputRef = useRef<HTMLInputElement>(null);
+  const [rescueGuideOpen, setRescueGuideOpen] = useState(false);
+  useLocalBackHandler(() => { setRescueGuideOpen(false); return true; }, 30, rescueGuideOpen);
   const avatarModelBackupInputRef = useRef<HTMLInputElement>(null);
   const refreshAvatarModelInventory = useCallback(async () => {
       try {
@@ -2160,6 +2196,12 @@ const Settings: React.FC = () => {
           let blob: Blob;
           try {
               blob = await exportSystem(mode, { userScope: exportUserScope, onMissingAssets: setExportMissingAssets, signal: controller.signal });
+          } catch (error) {
+              // 只在打包读取失败后提供自救入口。取消、保存失败和云端任务不进入抢救流程。
+              if (controller.signal.aborted || !isLargeValueReadError(error)) throw error;
+              trackEvent('导出备份失败', { mode });
+              setRescueOptions({ scope: exportUserScope, includeApiKeys: includesKeys });
+              return;
           } finally {
               backupClockStart.current = 0;
               setExportController(null);
@@ -2660,13 +2702,13 @@ const Settings: React.FC = () => {
 
   // 保存实时感知配置
   const handleSaveUserLocation = () => {
-      try { saveUserLocationConfig(rtUserLocation); return true; }
-      catch (error: any) { addToast(error?.message || '定位配置未保存', 'error'); return false; }
+      try {
+          saveUserLocationConfig(rtUserLocation);
+          savedLocation.current = rtUserLocation;
+          return true;
+      } catch (error: any) { addToast(error?.message || '定位配置未保存', 'error'); return false; }
   };
-  const handleSaveRealtimeConfig = () => {
-      if (rtUserHolidays.enabled && !rtUserHolidays.countryCode) { addToast('请选择生活所在的国家／地区，或关闭节假日感知', 'error'); return; }
-      if (!handleSaveUserLocation()) return;
-      const updates = {
+  const getRealtimeUpdates = () => ({
           weatherEnabled: rtWeatherEnabled,
           userHolidays: { ...rtUserHolidays, introChoice: rtUserHolidays.enabled ? 'configured' as const : 'declined' as const },
           weatherApiKey: rtWeatherKey,
@@ -2702,15 +2744,24 @@ const Settings: React.FC = () => {
               userXsecToken: realtimeConfig.xhsMcpConfig?.userXsecToken,
           }
           } : {}),
-      };
-      updateRealtimeConfig(updates);
+  });
+  const handleSaveRealtimeConfig = () => {
+      if (rtUserHolidays.enabled && !rtUserHolidays.countryCode) { addToast('请选择生活所在的国家／地区，或关闭节假日感知', 'error'); return; }
+      if (!handleSaveUserLocation()) return;
+      const updates = getRealtimeUpdates();
+      try {
+          updateRealtimeConfig(updates);
+      } catch {
+          addToast('实时感知配置未保存，请检查本机存储空间', 'error');
+          return;
+      }
       RealtimeContextManager.clearCache();
       const nextRealtimeConfig = { ...realtimeConfig, ...updates };
+      savedRealtime.current = nextRealtimeConfig;
       // 云端凭据 + 按配置裁剪过的提示词一起刷，否则角色到点会照着旧提示词调已关掉的工具。
       syncAmsgToolConfigAndPrompts(nextRealtimeConfig, { characters, userProfile, groups });
       addToast('实时感知配置已保存', 'success');
-      setShowRealtimeModal(false);
-      if (entry === 'location') floating?.close();
+      leaveRealtimePage();
   };
 
   // 测试Notion连接
@@ -2799,6 +2850,7 @@ const Settings: React.FC = () => {
                   }
               };
               updateRealtimeConfig(xhsUpdates);
+              savedRealtime.current = { ...savedRealtime.current, ...xhsUpdates };
               const nextConfig = { ...realtimeConfig, ...xhsUpdates };
               syncAmsgToolConfigAndPrompts(nextConfig, { characters, userProfile, groups });
           } else {
@@ -3035,6 +3087,10 @@ const Settings: React.FC = () => {
                     <span className="block mt-2 text-[11px] font-normal leading-relaxed">建议使用整合备份，自动新建用户并保留聊天、记忆和素材。共用当前系统设置，主动消息和离开后消息需重新开启。</span>
                 </button>
                 <input type="file" ref={independentImportInputRef} aria-label="迁入独立用户备份" className="hidden" accept=".json,.zip" onChange={event => handleImport(event, true)} />
+                <button type="button" onClick={() => { trackEvent('打开救援模式指引', { 位置: '设置' }); setRescueGuideOpen(true); }} className="py-3 text-xs font-bold text-slate-500 active:opacity-60">
+                    主动消息 2.0 救援模式指引
+                </button>
+                {rescueGuideOpen && createPortal(<Amsg2RescueGuidePage onBack={() => setRescueGuideOpen(false)} />, document.body)}
             </div>
 
             <p className="text-[10px] text-slate-400 px-1 mb-4 leading-relaxed">
@@ -3730,7 +3786,10 @@ const Settings: React.FC = () => {
                 <div className="rounded-2xl border border-slate-200 bg-white p-3.5">
                   <div className="flex items-center justify-between gap-3">
                     <div>
-                      <div className="text-xs font-bold text-slate-600">接入独立识图 API</div>
+                      <div className="text-xs font-bold text-slate-600">接入独立识图 API
+                        {/* 接入状态放面板里，不进页签名：页签栏一行放不下会把右边的页签挤出屏幕 */}
+                        <span className={`ml-2 text-[10px] font-normal ${isVisionApiReady(apiConfig.visionApi) ? 'text-emerald-600' : 'text-slate-400'}`}>{isVisionApiReady(apiConfig.visionApi) ? '已接入' : '未接入'}</span>
+                      </div>
                       <p className="text-[10px] text-slate-400 mt-1 leading-relaxed">
                         适合 DeepSeek 等不能直接看图的主模型。
                       </p>
@@ -5339,6 +5398,8 @@ const Settings: React.FC = () => {
               );
           })()}
       </Modal>
+
+      {rescueOptions && <DatabaseRescue settings={{ options: rescueOptions, onClose: () => setRescueOptions(null) }} />}
 
       {/* 强制导出 Modal */}
       <Modal isOpen={showExportModal} title="备份下载" onClose={() => { revokeDownloadUrl(); setShowExportModal(false); }} footer={

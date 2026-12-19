@@ -1,3 +1,5 @@
+import { lockMemoryForTurnRevision } from './turnLock';
+export { lockMemoryForTurnRevision };
 import { isChatConversationEntry } from './trace';
 
 import { readMaintenanceSettings } from './maintenanceMode';
@@ -24,7 +26,7 @@ import { loadCharacterContextMessages } from '../chatContextRange';
  */
 
 import type { APIConfig, CharacterAccommodationPolicy, DialogueApiConfig, MemoryPalaceWaterlineConfig, Message } from '../../types';
-import type { EmbeddingConfig, EventBox, MemoryNode, PersonalityStyle, RemoteVectorConfig, ScoredMemory } from './types';
+import type { EmbeddingConfig, EventBox, MemoryNode, MemoryVector, PersonalityStyle, RemoteVectorConfig, ScoredMemory } from './types';
 import { readStoredMainApi, resolveAuxiliaryApi } from '../apiSlots';
 import type { LlmApiType } from '../llmEndpoint';
 import {
@@ -84,7 +86,7 @@ import { applyPriming, checkRumination } from './priming';
 import { expandAndFormat } from './formatter';
 import { runConsolidation } from './consolidation';
 import { rerankDocuments } from './rerank';
-// 认知消化由用户在记忆宫殿 App 手动触发，不在聊天管线中自动运行
+// 自动认知消化由对话入口按轮次触发，与这里按消息条数触发的记忆整理独立。
 import { MemoryNodeDB, MemoryVectorDB, MemoryLinkDB, AnticipationDB, EventBoxDB } from './db';
 import { DB } from '../db';
 import { isMessageSemanticallyRelevant, formatMessageForPrompt } from '../messageFormat';
@@ -1213,7 +1215,16 @@ export async function injectMemoryPalace(
     recentMessages?: Message[],
     queryHint?: string,
     userName?: string,
-    traceContext?: { onRecallReceipt?: (ids: string[]) => void; entryPoint?: RecallEntryPoint; formatterMaxOutputItems?: number; omitDates?: boolean },
+    traceContext?: {
+        onRecallReceipt?: (ids: string[]) => void;
+        entryPoint?: RecallEntryPoint;
+        formatterMaxOutputItems?: number;
+        omitDates?: boolean;
+        /** 语境分析用的近史；不传时与检索共用 recentMessages。群聊用它让同一轮的成员都对着用户那一轮分析。 */
+        analysisMessages?: Message[];
+        /** 决策模型共享输入里每条消息的说话人标注；不传时标「用户 / 角色」。 */
+        speakerLabel?: (message: Message) => string;
+    },
 ): Promise<RecallTrace> {
     const hadPreviousMemory = Boolean(char.memoryPalaceInjection);
     const hadPreviousRoomPlates = Boolean(char.roomPlatesInjection);
@@ -1246,10 +1257,14 @@ export async function injectMemoryPalace(
 
     let explicitEntityAnalysis: ExplicitEntityAnalysis | undefined;
     const proactiveRecall = trace.entryPoint === 'proactive_chat';
-    const interactiveRecall = isChatConversationEntry(trace.entryPoint) || trace.entryPoint === 'collaboration' || proactiveRecall;
+    // 群聊和私聊共用同一个角色，谈话状态（os_conversation_engagement_v2:<charId>）是私聊那条线的；
+    // 群聊另用一个不落盘的键，既不读私聊的上一轮状态，也不把群里的判断写回私聊。
+    const groupRecall = trace.entryPoint === 'group_chat';
+    const engagementKey = groupRecall ? `${char.id}#group` : char.id;
+    const interactiveRecall = isChatConversationEntry(trace.entryPoint) || trace.entryPoint === 'collaboration' || proactiveRecall || groupRecall;
     // 主动消息通常在角色已经回复后打包。只为分析回看最后一轮真实用户发言；
     // 检索和最终历史仍使用完整可见范围，不丢掉角色回复，也不回读水位线外原文。
-    let analysisMessages = recentMessages || [];
+    let analysisMessages = traceContext?.analysisMessages ?? recentMessages ?? [];
     if (proactiveRecall) {
         let end = analysisMessages.length - 1;
         while (end >= 0 && (analysisMessages[end].role !== 'user'
@@ -1263,11 +1278,12 @@ export async function injectMemoryPalace(
             messages: analysisMessages,
             charName: char.name,
             userName,
+            speakerLabel: traceContext?.speakerLabel,
             localContext: trace.featureFlagsSnapshot.recallRouter,
             // 同一条消息重复构建时 v2 直接用上次的分析，问了也用不上。
             engagement: trace.featureFlagsSnapshot.deepEngagement
                 && !shouldUseLegacyDeepEngagement()
-                && !isConversationEngagementCached(char.id, analysisMessages, char.name, userName),
+                && !isConversationEngagementCached(engagementKey, analysisMessages, char.name, userName),
         })
         : undefined;
     if (!trace.featureFlagsSnapshot.recallRouter) {
@@ -1376,12 +1392,12 @@ export async function injectMemoryPalace(
             try {
                 depth = legacyRequested
                     ? analyzeDeepEngagement(analysisMessages, char.name, userName)
-                    : analyzeConversationEngagement(char.id, analysisMessages, char.name, userName, { persist: !proactiveRecall, overrides });
+                    : analyzeConversationEngagement(engagementKey, analysisMessages, char.name, userName, { persist: !proactiveRecall && !groupRecall, overrides });
             } catch (error) {
                 // M3 是质量增强层。v2 状态损坏或边界输入出错时，当轮回退旧分析，不能阻断聊天。
                 // 决策模型失败不会走到这里：那只是没有覆盖表。
                 console.warn('[ConversationEngagement] v2 failed, falling back to legacy depth:', error);
-                if (!proactiveRecall) clearConversationEngagementState(char.id);
+                if (!proactiveRecall && !groupRecall) clearConversationEngagementState(char.id);
                 engine = 'legacy_depth';
                 depth = analyzeDeepEngagement(analysisMessages, char.name, userName);
             }
@@ -1599,6 +1615,7 @@ export async function ingestDiaryToPalace(
     charDiaryText: string,
     lightLLMConfig: LightLLMConfig | null | undefined,
     userName: string,
+    commit?: (nodes: MemoryNode[], entries: { node: MemoryNode; vector: MemoryVector }[]) => Promise<void>,
 ): Promise<DiaryIngestResult> {
     if (!char.memoryPalaceEnabled) return { status: 'palace_disabled' };
     if (!hasRunnableMemoryPalaceLlm(lightLLMConfig)) {
@@ -1672,7 +1689,8 @@ export async function ingestDiaryToPalace(
     }
 
     const remoteConfig = getRemoteVectorConfig();
-    const result = await vectorizeAndStore(extracted.memories, embeddingConfig, remoteConfig);
+    const result = await vectorizeAndStore(extracted.memories, embeddingConfig, remoteConfig,
+        commit ? { commit: entries => commit(extracted.memories, entries) } : undefined);
     console.log(`🏰 [DiaryIngest] 日记 ${dateStr} 入宫：提取 ${extracted.memories.length} 条，存储 ${result.stored}，去重跳过 ${result.skipped}`);
     return {
         status: 'done',
@@ -1761,16 +1779,6 @@ export async function getMemoryPalaceOneShotPendingCount(
         highWaterMark,
         retainRecentMessages,
     );
-}
-
-/** 并发锁：防止多次 AI 回复同时触发 processNewMessages 产生竞态 */
-const processingLocks = new Set<string>();
-
-/** A turn replacement and an archive must not operate on different versions of the same reply. */
-export function lockMemoryForTurnRevision(charId: string): (() => void) | null {
-    if (processingLocks.has(charId)) return null;
-    processingLocks.add(charId);
-    return () => { processingLocks.delete(charId); };
 }
 
 /**
@@ -1934,9 +1942,9 @@ async function extractAndStoreMemories(
 
         // 6. 收集当前便利贴（供 LLM 判断是否需要提前摘除）
         const now = Date.now();
-        const allCharNodes = await MemoryNodeDB.getByCharId(charId);
-        const pinnedRefs: PinnedMemoryRef[] = allCharNodes
-            .filter(n => n.pinnedUntil && n.pinnedUntil > now)
+        const pinnedNodes = (await MemoryNodeDB.getByCharId(charId))
+            .filter(n => n.pinnedUntil && n.pinnedUntil > now);
+        const pinnedRefs: PinnedMemoryRef[] = pinnedNodes
             .map(n => ({ id: n.id, content: n.content.slice(0, 80) }));
 
         // 7. LLM 提取记忆 — 大缓冲区分批处理（每批 ~250 条消息）
@@ -1991,15 +1999,13 @@ async function extractAndStoreMemories(
         }
 
         // 所有需要保留的批次均提取成功后再摘除便利贴；严格模式下避免半成功副作用。
-        for (const unpinId of allUnpinIds) {
-            const node = allCharNodes.find(n => n.id === unpinId);
-            if (node) {
-                node.pinnedUntil = null;
-                await MemoryNodeDB.save(node);
-            }
+        let unpinned = 0;
+        for (const node of pinnedNodes) {
+            if (!allUnpinIds.has(node.id)) continue;
+            if (await MemoryNodeDB.saveMetadataEdit(node, { ...node, pinnedUntil: null })) unpinned++;
         }
-        if (allUnpinIds.size > 0) {
-            console.log(`📌 [Pipeline] 摘除 ${allUnpinIds.size} 条便利贴`);
+        if (unpinned > 0) {
+            console.log(`📌 [Pipeline] 摘除 ${unpinned} 条便利贴`);
         }
 
         const memories = allMemories;
@@ -2040,6 +2046,40 @@ async function extractAndStoreMemories(
         };
 }
 
+/** 同一目标的纠正只生成一次向量，正文与向量在同一事务中生效。 */
+export async function applyMemoryCorrections(
+    charId: string,
+    corrections: { targetId: string; note: string }[],
+    embeddingConfig: EmbeddingConfig,
+) {
+    const merged = new Map<string, string[]>();
+    for (const { targetId, note } of corrections) {
+        const text = note.trim();
+        if (!text) continue;
+        const notes = merged.get(targetId) ?? [];
+        notes.push(text);
+        merged.set(targetId, notes);
+    }
+
+    const dateStr = getLocalDateKey();
+    const originals = new Map<string, MemoryNode>();
+    const drafts: MemoryNode[] = [];
+    for (const [id, notes] of merged) {
+        const node = await MemoryNodeDB.getById(id);
+        if (!node || node.charId !== charId || node.archived) continue;
+        originals.set(id, node);
+        drafts.push({
+            ...node,
+            content: `${node.content}\n（${dateStr} 纠正：${notes.join('；')}）`,
+            lastAccessedAt: Date.now(),
+        });
+    }
+    const { stored } = await vectorizeAndStore(drafts, embeddingConfig, getRemoteVectorConfig(), {
+        skipDedup: true, originals,
+    });
+    return { stored, skipped: merged.size - stored };
+}
+
 /**
  * 核心：记忆入库后的副作用——建链 / EventBox 绑定+压缩 / 应用纠正 / 巩固。
  *
@@ -2056,6 +2096,7 @@ async function applyMemorySideEffects(
     embeddingConfig: EmbeddingConfig,
     llmConfig: LightLLMConfig,
     userName: string,
+    onProgress?: (stage: string) => void,
 ): Promise<void> {
         // 10. 建关联：时间/情绪按规则；配了决策模型时再判因果/人物/隐喻，不调生成模型，失败就只有规则关联。
         //     失败不影响已保存的记忆
@@ -2093,48 +2134,14 @@ async function applyMemorySideEffects(
             }
         }
 
-        // 10d. 应用纠正：把 LLM 标的"用户纠正了 OX"翻译成对原节点 content 的追加。
-        //     设计：不新增节点、不动 EventBox 结构、不删原内容——只在 content 末尾
-        //     追加一行"（YYYY-MM-DD 纠正：xxx）"，重新向量化即可。下次召回时 LLM
-        //     看到带纠正标签的内容会自然采用新版本。
-        //     放在压缩之后：避免刚改完 content 的节点被同轮压缩当 live 节点吞掉。
+        // 10d. 压缩后再追加纠正，跳过已经归档的目标。
         if (corrections.length > 0) {
             try {
-                // 同一目标多次纠正：合并成一条多分号 note，避免追加多次
-                const merged = new Map<string, string[]>();
-                for (const c of corrections) {
-                    const arr = merged.get(c.targetId) || [];
-                    arr.push(c.note);
-                    merged.set(c.targetId, arr);
-                }
-
-                const dateStr = getLocalDateKey();
-                const toRevectorize: import('./types').MemoryNode[] = [];
-                for (const [targetId, notes] of merged) {
-                    const node = await MemoryNodeDB.getById(targetId);
-                    if (!node) {
-                        console.warn(`✏️ [Pipeline] 纠正目标 ${targetId} 已不存在，跳过`);
-                        continue;
-                    }
-                    if (node.archived) {
-                        // archived 节点不参与召回，纠正它没意义
-                        console.warn(`✏️ [Pipeline] 纠正目标 ${targetId} 已归档，跳过`);
-                        continue;
-                    }
-                    const noteText = notes.map(n => n.trim()).filter(Boolean).join('；');
-                    if (!noteText) continue;
-                    node.content = `${node.content}\n（${dateStr} 纠正：${noteText}）`;
-                    node.embedded = false; // 触发重新向量化
-                    node.lastAccessedAt = Date.now();
-                    await MemoryNodeDB.save(node);
-                    toRevectorize.push(node);
-                    console.log(`✏️ [Pipeline] 纠正应用 ${targetId}: "${noteText.slice(0, 40)}…"`);
-                }
-
-                if (toRevectorize.length > 0) {
-                    // skipDedup：内容刚改的节点必然和原向量"很像"，去重会误杀自己
-                    await vectorizeAndStore(toRevectorize, embeddingConfig, getRemoteVectorConfig(), { skipDedup: true });
-                    console.log(`✏️ [Pipeline] ${toRevectorize.length} 条纠正记忆已重新向量化`);
+                const { skipped } = await applyMemoryCorrections(charId, corrections, embeddingConfig);
+                if (skipped) {
+                    const message = `${skipped} 条记忆已变化、归档或删除，未追加纠正`;
+                    console.warn(`[Pipeline] ${message}`);
+                    onProgress?.(message);
                 }
             } catch (e: any) {
                 console.warn(`✏️ [Pipeline] 应用纠正失败（不影响已保存记忆）: ${e.message}`);
@@ -2198,11 +2205,11 @@ export async function processNewMessages(
 ): Promise<PipelineResult | null> {
     if (!force && !options.manualMaintenanceStep && readMaintenanceSettings().enabled) return makeSkipResult('manual');
     // 并发锁：同一角色同时只能跑一次
-    if (processingLocks.has(charId)) {
+    const release = lockMemoryForTurnRevision(charId);
+    if (!release) {
         console.log(`🏰 [Pipeline] 跳过：${charName} 已有处理任务在运行`);
         return makeSkipResult('lock');
     }
-    processingLocks.add(charId);
 
     try {
         // 1. 加载全部消息（含已处理的），计算热区和缓冲区
@@ -2364,7 +2371,7 @@ export async function processNewMessages(
         // 10–11. 建链 / EventBox / 纠正 / 巩固（共用 applyMemorySideEffects）
         await applyMemorySideEffects(
             charId, charName, core.memories, core.crossTimeLinks, core.eventBoxHints, core.corrections,
-            embeddingConfig, llmConfig, userName,
+            embeddingConfig, llmConfig, userName, onProgress,
         );
 
         return pipelineResult;
@@ -2373,7 +2380,7 @@ export async function processNewMessages(
         console.error(`❌ [Pipeline] processNewMessages 失败 (charId=${charId}):`, err);
         return null;
     } finally {
-        processingLocks.delete(charId);
+        release();
     }
 }
 
@@ -2424,10 +2431,10 @@ export async function importExternalMemoryText(
     userName: string = '',
     onProgress?: (stage: string) => void,
 ): Promise<ExternalMemoryImportResult> {
-    if (processingLocks.has(charId)) {
+    const release = lockMemoryForTurnRevision(charId);
+    if (!release) {
         return { stored: 0, skipped: 0, extracted: 0, archiveFragments: [], links: 0, batches: [], error: 'lock' };
     }
-    processingLocks.add(charId);
 
     try {
         if (!rawText.trim()) {
@@ -2529,7 +2536,7 @@ export async function importExternalMemoryText(
             error: error?.message || String(error),
         };
     } finally {
-        processingLocks.delete(charId);
+        release();
     }
 }
 
@@ -2557,11 +2564,11 @@ export async function processMessageRange(
     onProgress?: (stage: string) => void,
 ): Promise<RangeProcessResult> {
     // 复用同一把并发锁：避免和自动总结 / 另一次手动总结同时写同角色记忆产生竞态
-    if (processingLocks.has(charId)) {
+    const release = lockMemoryForTurnRevision(charId);
+    if (!release) {
         console.log(`🏰 [Pipeline] 手动区间总结跳过：${charName} 已有处理任务在运行`);
         return { stored: 0, skipped: 0, processedMessages: 0, memories: [], batches: [], error: 'lock' };
     }
-    processingLocks.add(charId);
 
     try {
         const lo = Math.min(fromMsgId, toMsgId);
@@ -2594,7 +2601,7 @@ export async function processMessageRange(
         // 关键：不更新水位线、不做自动归档。只跑入库后的副作用。
         await applyMemorySideEffects(
             charId, charName, core.memories, core.crossTimeLinks, core.eventBoxHints, core.corrections,
-            embeddingConfig, llmConfig, userName,
+            embeddingConfig, llmConfig, userName, onProgress,
         );
 
         console.log(`✅ [Pipeline] 手动区间总结完成：新增 ${core.stored} 条，去重跳过 ${core.skipped} 条（水位线未改动）`);
@@ -2611,6 +2618,6 @@ export async function processMessageRange(
         console.error(`❌ [Pipeline] processMessageRange 失败 (charId=${charId}):`, err);
         return { stored: 0, skipped: 0, processedMessages: 0, memories: [], batches: [], error: err?.message || String(err || '未知错误') };
     } finally {
-        processingLocks.delete(charId);
+        release();
     }
 }

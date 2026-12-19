@@ -41,11 +41,14 @@ export interface PdfTextResult {
     text: string;
     pageCount: number;
     extractedPages: number;
+    emptyPages?: number[];
 }
 
 export interface ExtractPdfTextOptions {
     maxPages?: number;
     requirePageText?: boolean;
+    onPageText?: (page:number,text:string)=>void;
+    onPageFailure?: (page:number,error:unknown)=>void;
     onProgress?: (progress: PdfExtractionProgress) => void;
 }
 
@@ -228,17 +231,25 @@ export const extractPdfDocumentText = async (
         : Math.max(0, Math.floor(options.maxPages));
     const extractedPages = Math.min(pdf.numPages, requestedPages);
     const pages: string[] = [];
+    const emptyPages: number[] = [];
 
     for (let pageNumber = 1; pageNumber <= extractedPages; pageNumber++) {
-        const page = await pdf.getPage(pageNumber);
+        let page:PdfPageLike|undefined;
+        let text='';
         try {
+            page = await pdf.getPage(pageNumber);
             const content = await page.getTextContent();
-            const text = pdfItemsToText(content.items || []);
-            if (options.requirePageText && !text.trim()) throw new Error('第 ' + pageNumber + ' 页未读到文字，请核对原件');
-            pages.push(text);
+            text = pdfItemsToText(content.items || []);
+        } catch(error) {
+            if (!options.onPageFailure) throw error;
+            options.onPageFailure(pageNumber,error);
         } finally {
-            page.cleanup?.();
+            page?.cleanup?.();
         }
+        if (options.requirePageText && !text.trim()) throw new Error('第 ' + pageNumber + ' 页未读到文字，请核对原件');
+        if (!text.trim()) emptyPages.push(pageNumber);
+        pages.push(text);
+        options.onPageText?.(pageNumber,text);
         options.onProgress?.({ page: pageNumber, totalPages: extractedPages });
     }
 
@@ -246,6 +257,7 @@ export const extractPdfDocumentText = async (
         text: pages.filter(Boolean).join('\n\n').trim(),
         pageCount: pdf.numPages,
         extractedPages,
+        ...(emptyPages.length && {emptyPages}),
     };
 };
 
@@ -261,3 +273,46 @@ export const extractPdfText = async (
         await pdf.destroy?.();
     }
 };
+
+export async function withPdfPageRenderer(
+    file: File,
+    signal: AbortSignal,
+    run: (render: (page: number) => Promise<string>) => Promise<void>,
+) {
+    await loadPdfJs();
+    const data = await file.arrayBuffer();
+    signal.throwIfAborted();
+    const task = bundledPdfJs.getDocument({data, isEvalSupported: false});
+    try {
+        const pdf = await task.promise;
+        await run(async number => {
+            signal.throwIfAborted();
+            const page = await pdf.getPage(number);
+            const canvas = document.createElement('canvas');
+            try {
+                signal.throwIfAborted();
+                const {width, height} = page.getViewport({scale: 1});
+                // 限制单页画布内存，保留整页比例，避免超大纸张撑爆手机。
+                const viewport = page.getViewport({scale: 2048 / Math.max(width, height)});
+                canvas.width = Math.ceil(viewport.width);
+                canvas.height = Math.ceil(viewport.height);
+                const canvasContext = canvas.getContext('2d', {alpha: false});
+                if (!canvasContext) throw new Error('无法绘制页面');
+                const rendering = page.render({canvasContext, viewport});
+                const cancel = () => rendering.cancel();
+                signal.addEventListener('abort', cancel);
+                try {
+                    await rendering.promise;
+                } finally {
+                    signal.removeEventListener('abort', cancel);
+                }
+                return canvas.toDataURL('image/png');
+            } finally {
+                canvas.width = canvas.height = 0;
+                page.cleanup();
+            }
+        });
+    } finally {
+        await task.destroy();
+    }
+}

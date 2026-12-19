@@ -60,6 +60,7 @@ import {DECORATION_WORKSHOPS,workshopCss,makeWorkshopPreset,projectWorkshopPrese
 import {combineDecorationOrigins,writeDecorationOrigin as writeOrigin} from '../../utils/decorationLibrary';
 import './BeautyCatalog.css';
 import {packageHas} from '../../utils/iosPackage';
+import OverflowRow from '../os/OverflowRow';
 const BeautyCatalog=lazy(()=>import('./BeautyCatalog'));
 const BubbleMaker=lazy(()=>import('../chat/BubbleMaker'));
 
@@ -82,7 +83,7 @@ interface Props {
   initialMaker?: DecorationWorkshop; initialCategory?: BeautyCategory;
 }
 export default function BeautyShareChannel({ presets, onExport, onImport, onBusyChange, onBack, targetCharacterId, onCustomize, onApplied, onCollaborationApplied, createDraft, onOpenWorkshop, initialMaker, initialCategory, onTrial, trialActive }: Props) {
-  const { characters, activeCharacterId, theme, updateTheme, customIcons, setCustomIcon, deleteAppearancePreset, removeCustomTheme, replaceAppearancePreset, customThemes=[], applyAppearancePreset, addCustomTheme, updateCharacter, setActiveCharacterId, openApp, closeApp } = useOS();
+  const { characters, activeCharacterId, theme, commitTheme, customIcons, setCustomIcon, deleteAppearancePreset, removeCustomTheme, replaceAppearancePreset, customThemes=[], applyAppearancePreset, addCustomTheme, updateCharacter, setActiveCharacterId, openApp, closeApp } = useOS();
   const libraryContext=targetCharacterId||initialCategory==='date'||initialCategory==='story'||initialCategory==='collaboration'?'chat':'appearance';
   const updateHints=useBeautyUpdateHints();
   const trackedOpen=useRef(false);
@@ -133,12 +134,12 @@ export default function BeautyShareChannel({ presets, onExport, onImport, onBusy
     setBusy(true); onBusyChange(true); setError('');
     try {
       if (category === 'collaboration') {await applyCollaboration(validateCollaborationAppearance({}));await DB.saveAsset('decoration_global_collaboration','');}
-      else if (category === 'story') await updateTheme({ storyAppearance: { preset: 'none' } });
+      else if (category === 'story') await commitTheme({ storyAppearance: { preset: 'none' } });
       else if (category === 'date' && targetCharacter) await updateCharacter(targetCharacter.id, { dateAppearance: { preset: 'none' } });
-      else if (category === 'schedule') await updateTheme({ scheduleCardAppearance: { preset: 'original', customCss: '' } });
-      else if (category === 'journal') await updateTheme({ journalAppearance: { preset: 'original', customCss: '' } });
+      else if (category === 'schedule') await commitTheme({ scheduleCardAppearance: { preset: 'original', customCss: '' } });
+      else if (category === 'journal') await commitTheme({ journalAppearance: { preset: 'original', customCss: '' } });
       else if (category === 'appearance') {
-        await updateTheme({ ...DEFAULT_PAPER_APPEARANCE, wallpaper: DEFAULT_WALLPAPER, skin: 'default', darkMode: false, launcherWidgets: {}, desktopDecorations: [], customFont: '', preserveCustomIconOutlines: false, nowPlayingWidgetLight: true });
+        await commitTheme({ ...DEFAULT_PAPER_APPEARANCE, wallpaper: DEFAULT_WALLPAPER, skin: 'default', darkMode: false, launcherWidgets: {}, desktopDecorations: [], customFont: '', preserveCustomIconOutlines: false, nowPlayingWidgetLight: true });
         for (const id of Object.keys(customIcons)) await setCustomIcon(id, undefined);
       } else if (targetCharacter) {
         const activeBubble = [...customThemes, ...Object.values(PRESET_THEMES)].find(item => item.id === (targetCharacter.bubbleStyle || theme.chatDefaultBubbleStyle || 'default')) || PRESET_THEMES.default;
@@ -393,10 +394,10 @@ export default function BeautyShareChannel({ presets, onExport, onImport, onBusy
         const key=await decorationSourceKey(received.preset);await DB.saveAsset('decoration_global_collaboration',key);await startBeautyUsage(key,'collaboration');
         setNotice('已应用到协同工作，所有协同窗口共用此外观');
       } else if(received.preset.parts.story){
-        await updateTheme({storyAppearance:{...received.preset.parts.story,name:received.name}});
+        await commitTheme({storyAppearance:{...received.preset.parts.story,name:received.name}});
         setNotice('已应用剧情界面美化');
       } else if(isAppDecoration(received.preset)){
-        const p=validateDecoration(received.preset).parts;await updateTheme({...p.schedule?{scheduleCardAppearance:p.schedule}:{},...p.journal?{journalAppearance:p.journal}:{}});
+        const p=validateDecoration(received.preset).parts;await commitTheme({...p.schedule?{scheduleCardAppearance:p.schedule}:{},...p.journal?{journalAppearance:p.journal}:{}});
         const key=await decorationSourceKey(received.preset);for(const part of ['schedule','journal'] as const)if(p[part]){await DB.saveAsset('decoration_global_'+part,key);await startBeautyUsage(key,'appearance:'+part);}setNotice('已同步全局 App 样式，内容保持不变');
       } else {
         const targets=applyAll?characters:characters.filter(item=>item.id===target);
@@ -494,9 +495,9 @@ export default function BeautyShareChannel({ presets, onExport, onImport, onBusy
         <h2>{page === 'library' ? (initialCategory==='collaboration'?'协同工作装扮':libraryContext==='chat'?'聊天装扮':'外观装扮') : page==='receive'?'导入装扮':'分享装扮'}</h2>
         <div className="wardrobe-header-actions">{page==='library'&&<><button disabled={busy} aria-label="搜索本机装扮" onClick={() => { setPage('library'); setSearchOpen(v => !v); }}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg></button>{targetCharacterId&&<button disabled={busy||!targetCharacter} data-dress-guide="mine" aria-label="我 · 当前搭配" onClick={()=>void customize()}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M3 21v-2c0-4 4-6 9-6s9 2 9 6v2z"/></svg></button>}</>}</div>
       </header>
-      {page === 'library' && <div className="wardrobe-categories" aria-label="按用途浏览本机装扮">
+      {page === 'library' && <OverflowRow className="wardrobe-categories" aria-label="按用途浏览本机装扮">
         {BEAUTY_CATEGORIES.filter(([value]) => value==='all'||(value!=='chat'&&belongsInBeautyLibrary([value],libraryContext))).map(([value, label]) => <button key={value} disabled={busy} aria-pressed={category === value} onClick={e => { setCategory(value); e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' }); }}>{label}</button>)}
-      </div>}
+      </OverflowRow>}
     </div>
     <div className="wardrobe-content">
     {page==='library'&&targetCharacterId&&<div className="wardrobe-character-context"><label>当前角色：<select aria-label="当前角色" disabled={busy||applying} value={target} onChange={e=>{setTarget(e.target.value);setNotice('');}}>{!characters.length&&<option value="">暂无角色</option>}{characters.map(character=><option key={character.id} value={character.id}>{character.name}</option>)}</select></label></div>}

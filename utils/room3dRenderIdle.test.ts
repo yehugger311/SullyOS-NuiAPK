@@ -27,7 +27,20 @@ describe('room idle drawing',()=>{
   expect(tick.match(/idleResidentsLive\(/g)).toHaveLength(2);
  });
  it('releases the WebGL context when the room is disposed',()=>{
-  expect(editor).toMatch(/renderer\.dispose\(\);[^;]*renderer\.forceContextLoss\(\);/);
+  expect(editor).toMatch(/renderer\.forceContextLoss\(\);renderer\.dispose\(\);/);
   expect(editor).toContain('function renderScene(){if(destroyed)return;');
+ });
+ it('borrows sort bounds only for an unculled Homely body, never for photos or picking',()=>{
+  const prepare=editor.slice(editor.indexOf('function prepareHomelySort('),editor.indexOf('function renderScene('));
+  expect(prepare).toContain('if(!firstPerson||photoSession||!resident.visible)return;');
+  expect(prepare).toContain('mesh.frustumCulled||mesh.boundingSphere!==null');
+  expect(prepare).toContain('homelySortSphere.copy(mesh.geometry.boundingSphere)');
+  const render=editor.slice(editor.indexOf('function renderScene('),editor.indexOf('const controls=new OrbitControls'));
+  expect(render).toMatch(/try\{[\s\S]*prepareHomelySort\(\)[\s\S]*homelyForeground\.capture[\s\S]*renderer\.render\(scene,camera\)[\s\S]*finally\{[\s\S]*if\(sortMesh\)sortMesh\.boundingSphere=null;/);
+  expect(editor).toContain('if(o.isSkinnedMesh)o.computeBoundingSphere()');
+ });
+ it('skips the hidden portrait rail before collecting avatar and pet data',()=>{
+  expect(editor).toContain('portraitRail.hidden=firstPerson;');
+  expect(editor).toMatch(/function syncPortraitRail\(\)\{\s*if\(firstPerson\)return;/);
  });
 });

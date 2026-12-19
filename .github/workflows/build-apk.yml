@@ -9,13 +9,25 @@ on:
         description: '更新说明（可选）'
         required: false
         default: ''
+      windows:
+        description: '从同一提交构建 Windows x64 安装包'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
 
 jobs:
+  windows:
+    if: inputs.windows
+    uses: ./.github/workflows/build-windows.yml
+    permissions:
+      contents: read
   build:
     runs-on: ubuntu-latest
+    outputs:
+      draft_id: ${{ steps.draft.outputs.id }}
     env:
       BUNDLED_ANDROID_CHANNELS: '1'
       VITE_NATIVE_TARGET: android
@@ -23,15 +35,15 @@ jobs:
       VITE_AMSG_NATIVE_PUSH: 'true'
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: 11
 
@@ -49,6 +61,9 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Check the committed Worker used by self-update before rebuilding it
+        run: pnpm exec vitest run worker/amsg/src/bundleFreshness.test.ts utils/agenticTools.news.test.ts --minWorkers=1 --maxWorkers=1
 
       - name: Prepare the reviewed Canary changes on this build
         shell: bash
@@ -84,6 +99,11 @@ jobs:
           pnpm --dir "$APK_CANARY_DIR" exec tsc --noEmit --incremental false --pretty false
       - name: Check shared storage across both frontends
         run: pnpm exec vitest run utils/androidChannelStorage.test.ts --minWorkers=1 --maxWorkers=1
+      - name: Check launcher refresh and locked media in both channels
+        run: |
+          for source in "$GITHUB_WORKSPACE" "$APK_CANARY_DIR"; do
+            pnpm --dir "$source" exec vitest run utils/spaceManagerLock.test.ts utils/launcherSchedule.test.ts utils/launcherCharacterCard.test.ts utils/launcherIconPerf.test.ts --minWorkers=1 --maxWorkers=1
+          done
       - name: Check font backup compatibility
         run: |
           for source in "$GITHUB_WORKSPACE" "$APK_CANARY_DIR"; do
@@ -111,12 +131,20 @@ jobs:
           mv "$APK_CANARY_DIR/dist" dist/canary
           # Vite copies nested Git metadata from public; Android drops these before packaging.
           find dist -type f -name .gitattributes -delete
+          # Universal Links are served by the website. Android omits dot directories.
+          for channel in dist dist/canary; do
+            site_file="$channel/.well-known/apple-app-site-association"
+            cmp public/.well-known/apple-app-site-association "$site_file"
+            mv "$site_file" "$RUNNER_TEMP/${channel##*/}-apple-app-site-association"
+          done
 
       - name: Check bundled Worker startup
         run: |
           for source in "$GITHUB_WORKSPACE" "$APK_CANARY_DIR"; do
             pnpm --dir "$source" exec vitest run worker/amsg/src/bundleFreshness.test.ts --minWorkers=1 --maxWorkers=1
           done
+          cmp worker/amsg/worker.bundle.js dist/amsg-worker.bundle.js
+          cmp "$APK_CANARY_DIR/worker/amsg/worker.bundle.js" dist/canary/amsg-worker.bundle.js
 
       - name: Add Android platform
         run: pnpm exec cap add android
@@ -124,12 +152,12 @@ jobs:
         run: pnpm exec cap sync android
       - name: Apply Android startup window
         run: |
-          install -m 0644 scripts/android/{MainActivity,KeyboardInsets}.java android/app/src/main/java/com/aetheros/simulator/
+          install -m 0644 scripts/android/{MainActivity,KeyboardInsets,CallAudioRoutePlugin}.java android/app/src/main/java/com/aetheros/simulator/
           install -m 0644 native/android/channel-assets/main/java/com/aetheros/simulator/ChannelAssetRoutes.java android/app/src/main/java/com/aetheros/simulator/
           install -m 0644 native/android/channel-assets/channel-assets.gradle android/app/
           echo "apply from: 'channel-assets.gradle'" >> android/app/build.gradle
           node scripts/sync-native-system-alarm.mjs "$GITHUB_WORKSPACE"
-          pwsh -NoProfile -File "$APK_CANARY_DIR/scripts/sync-android-microphone.ps1" -WrapperRoot "$GITHUB_WORKSPACE"
+          pwsh -NoProfile -File "$GITHUB_WORKSPACE/scripts/sync-android-microphone.ps1" -WrapperRoot "$GITHUB_WORKSPACE"
       - name: Install fixed Android debug signing key
         shell: bash
         env:
@@ -217,6 +245,7 @@ jobs:
           } >> $GITHUB_OUTPUT
 
       - name: Create GitHub Release with APK (Draft — 不公开)
+        id: draft
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.date.outputs.date }}-${{ github.run_number }}
@@ -234,3 +263,34 @@ jobs:
           files: android/app/build/outputs/apk/debug/app-debug.apk
           draft: true
           prerelease: false
+
+  attach-windows:
+    if: inputs.windows
+    needs: [build, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify the Windows artifact and attach it to the matching APK draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ needs.build.outputs.draft_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$DRAFT_ID" =~ ^[0-9]+$ ]]
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" -n "windows-$GITHUB_SHA" -D "$RUNNER_TEMP/package"
+          cd "$RUNNER_TEMP/package"
+          mapfile -t paths < <(find . -name client-revision -type f)
+          [[ ${#paths[@]} == 1 ]]
+          cd "$(dirname "${paths[0]}")"
+          [[ "$(tr -d '\r\n' < client-revision)" == "$GITHUB_SHA" ]]
+          sha256sum -c SHA256SUMS
+          windows=(SullyOS-*-windows-x64.exe)
+          [[ ${#windows[@]} == 1 && -f "${windows[0]}" ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID" > "$RUNNER_TEMP/draft.json"
+          jq -e --arg rev "$GITHUB_SHA" '.draft and (.body|contains("Built from commit: "+$rev)) and any(.assets[]; .name=="app-debug.apk" and .state=="uploaded")' "$RUNNER_TEMP/draft.json"
+          url="https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID/assets?name=${windows[0]}"
+          curl --fail-with-body -sS -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/octet-stream' --data-binary "@${windows[0]}" "$url" > "$RUNNER_TEMP/asset.json"
+          jq -e --arg digest "sha256:$(sha256sum "${windows[0]}"|cut -d' ' -f1)" '.state=="uploaded" and .digest==$digest' "$RUNNER_TEMP/asset.json"

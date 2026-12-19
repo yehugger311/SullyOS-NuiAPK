@@ -35,7 +35,9 @@ import { DB } from './db';
 import { readAssistantThinking, splitInlineThinking } from './assistantThinking';
 import { extractContractDirectives } from './contractDirective';
 import { ChatParser, type CharPlaylistAddResult, type FrozenMusicSong } from './chatParser';
-import { resolveCharTimeZone } from './timezone';
+import { residentTimeZone, resolveCharTimeZone } from './timezone';
+import type { HomeTurn } from './homeOps';
+import { homeSupplyChange } from './homeReview';
 import { NotionManager, FeishuManager, XhsNote } from './realtimeContext';
 import { enqueuePendingDiary, removePendingDiary } from './pendingDiary';
 import { parseMemoDirectives, applyMemoDirectives, stripMemoTags, mergeMemoDirectives } from './memos';
@@ -43,6 +45,7 @@ import { parseXhsCount, XhsMcpClient } from './xhsMcpClient';
 import { extractPublishedNoteId, ownedPostToNote } from './xhsFreeRoamOwnership';
 import { selectOwnedPostsForReference } from './xhsOwnedPostReference';
 import { safeFetchJson } from './safeApi';
+import { isTruncatedCompletionAtOutputLimit } from './outputLimit';
 import { extractHtmlBlocks } from './htmlPrompt';
 import {
     AgenticToolCtx,
@@ -559,6 +562,7 @@ export interface PostProcessHooks {
 }
 
 export interface PostProcessCtx {
+    jobTask?: import('./jobInbox').JobChatTask;
     replyRun?: ReplyRun;
     char: CharacterProfile;
     userProfile: UserProfile;
@@ -649,6 +653,18 @@ export interface PostProcessCtx {
      * 不传 = 不额外确认。
      */
     beforeSecondPass?: () => Promise<void>;
+    /**
+     * 置 true = 这一轮最后那次模型输出（首轮或最后一轮回连）有正文、却因达到输出上限被截断时，
+     * 在那一轮落库的最后一条正文气泡的 metadata 上记 `outputLimitTruncated: true`，界面据此在气泡下标一行小字。
+     * 本地私聊传；离开后消息只在最后一段传（截断点只在最后一段）。
+     */
+    markOutputLimitTruncation?: boolean;
+    /**
+     * 调用方已经知道这段正文来自一次被截断的输出（手上没有原始响应时用）：云端生成的消息由 Worker 判定后
+     * 随最后一条推送带回，离开后消息的后几段拿不到首轮响应。为 true 且这一轮没有回连换掉输出时，
+     * 和 markOutputLimitTruncation 一样标在这一轮最后一条正文气泡上；回连换掉了输出就看回连那次。
+     */
+    outputLimitTruncated?: boolean;
 }
 
 /**
@@ -744,8 +760,19 @@ export async function applyAssistantPostProcessing(
     // 统一落库入口：ctx.messageTimestamp（若有）盖到每条消息上，保证同一轮拆出的
     // 正文 / 表情 / 卡片 / 系统提示时间戳一致；没传则维持 DB.saveMessage 默认（写库当刻）。
     // 全函数落库一律走这里，别直接调 DB.saveMessage——漏一处就会出现气泡时间戳互相打架。
-    const persistMessage: typeof DB.saveMessage = (msg) =>
-        (ctx.replyRun?.saveMessage ?? DB.saveMessage)(messageTimestamp != null ? { ...msg, timestamp: messageTimestamp } : msg);
+    // 顺带记下当前这一轮最后落库的正文气泡，回复被截断时标在它上面（见 markOutputLimitTruncation）。
+    let roundLastTextId: number | undefined;
+    let homeTexts: {id: number; content: string}[] | undefined;
+    const supplyMessages: number[] = [];
+    const persistMessage: typeof DB.saveMessage = async (msg) => {
+        const id = await (ctx.replyRun?.saveMessage ?? DB.saveMessage)(messageTimestamp != null ? { ...msg, timestamp: messageTimestamp } : msg);
+        if (msg.role === 'assistant' && msg.type === 'text') {
+            roundLastTextId = id;
+            homeTexts?.push({id,content:msg.content});
+            if (!homeTexts && homeSupplyChange.test(msg.content)) supplyMessages.push(id);
+        }
+        return id;
+    };
     const {
         setMessages,
         addToast,
@@ -1387,6 +1414,7 @@ export async function applyAssistantPostProcessing(
      * isLastRound 决定这一轮没话时补不补一句。
      */
     const processRoundText = async (roundThinkingChain: string | null, isLastRound: boolean): Promise<void> => {
+        roundLastTextId = undefined;
         // 应用锁排在这一轮所有副作用的最前面：下面的小红书卡片也带继承标记、先于正文落库，
         // 锁排在它后面的话，卡片落库后中断，重试会当成副作用已跑完、不再重放，锁就丢了。
         aiContent = await replyStep(async () => consumeAppLocks(aiContent));
@@ -1928,17 +1956,15 @@ export async function applyAssistantPostProcessing(
         }
         aiContent = stripMemoTags(aiContent);
 
-        // 5.9d Handle Job Hunt directives (上岸计划：岗位卡/求职笔记增删改 + 查看/搜索)
-        // 编辑类：同一轮所有指令合并落一张聚合 job_card（metadata.jobCards 数组），不刷屏。
-        // 查看类：结果全文单独落一条 system 消息（AI 下轮历史可见 = 回灌 tool result）。
-        if (/\[\[JOB_(?:SCOPE|VIEW|SEARCH|NOTE_READ|SET|EDIT|UPDATE|ROUND|INTERVIEW|WAITING|DEL|NOTE|NOTE_EDIT|NOTE_DEL|EDGE_ADD|EDGE_DEL|GAP_ADD|GAP_DEL|DIRECTION)(?:\]|\:)/.test(aiContent)) {
+        // 即时对话在末段交回整批操作。普通多轮回复也只在结束时核对漏件。
+        if ((isLastRound && ctx.jobTask?.kind === 'retry') || /\[\[JOB_/.test(aiContent)) {
             try {
                 const { parseJobHuntCommands } = await import('./jobHuntParser');
                 const { applyJobDirectives, describeJobBatch } = await import('./jobDirectives');
                 const scope = aiContent.match(/\[\[JOB_SCOPE:([^\]\n]+)\]\]/)?.[1]?.trim();
                 const parsedJob = parseJobHuntCommands(aiContent.replace(/\[\[JOB_SCOPE:[^\]\n]*\]\]/g, ''));
                 aiContent = parsedJob.cleanText;
-                const { cards, rejected, toolResults } = await applyJobDirectives(parsedJob, char.id, undefined, scope);
+                const {cards, rejected, toolResults, awaiting=[]} = await applyJobDirectives(parsedJob, char.id, undefined, scope, ctx.jobTask);
                 if (toolResults.length > 0) {
                     try {
                         await DB.saveMessage({
@@ -1960,7 +1986,7 @@ export async function applyAssistantPostProcessing(
                 // 编辑类：聚合卡（同一轮合并一张，不刷屏）
                 const editCards = cards.filter(c => c.jobKind !== 'view' && c.jobKind !== 'note_read' && c.jobKind !== 'search');
                 if (editCards.length > 0) {
-                    try {
+                    if(ctx.jobTask?.kind!=='retry'){
                         await DB.saveMessage({
                             charId: char.id,
                             role: 'system',
@@ -1968,8 +1994,6 @@ export async function applyAssistantPostProcessing(
                             content: describeJobBatch(editCards, char.name),
                             metadata: { source: 'job-event', charName: char.name, charAvatar: char.avatar, jobCards: editCards },
                         });
-                    } catch (msgErr) {
-                        console.warn('💼 [JobHunt] saveMessage for job_card failed:', msgErr);
                     }
                     addToast(`💼 ${char.name} 更新了求职工作台（${editCards.length} 项）`, 'success');
                 } else if (cards.length > 0) {
@@ -1979,45 +2003,24 @@ export async function applyAssistantPostProcessing(
                 // 刷新消息列表让卡片/结果马上可见
                 if (cards.length > 0 || toolResults.length > 0) {
                     try {
-                        const latest = await DB.getRecentMessagesByCharId(char.id, 200);
+                        const latest = await replyStep(readRefreshTail);
                         setMessages(latest);
                     } catch { /* 刷新失败不影响落库，下次重进聊天可见 */ }
                 }
-                // 失败指令：回灌给 AI（下轮历史可见，让其自我纠正）+ 落一条 system 消息让用户可见
-                if (rejected.length > 0) {
-                    const rejectedText = rejected.join('\n');
-                    try {
-                        await DB.saveMessage({
-                            charId: char.id,
-                            role: 'system',
-                            type: 'job_card',
-                            content: `⚠️ 工具调用失败：\n${rejectedText}`,
-                            metadata: { source: 'job-error', charName: char.name, charAvatar: char.avatar, isJobError: true },
-                        });
-                        const latest = await DB.getRecentMessagesByCharId(char.id, 200);
-                        setMessages(latest);
-                    } catch (msgErr) {
-                        console.warn('💼 [JobHunt] saveMessage for error result failed:', msgErr);
-                    }
-                    rejected.forEach(r => console.warn('💼 [JobHunt] 拒绝指令:', r));
-                    addToast(`💼 ${char.name} 有 ${rejected.length} 条指令执行失败`, 'error');
-                }
-            } catch (e: any) {
-                console.error('💼 [JobHunt] 指令处理失败:', e);
-                // 整体解析/执行崩了：同样回灌给 AI + 落 system 消息让用户可见
-                const errMsg = e?.message || String(e);
-                try {
+                if (rejected.length || awaiting.length) {
+                    const reasons = rejected.map(reason => reason.replace(/^JOB_\w+[^:：]*[:：]\s*/, ''));
+                    const notices = [...new Set([...awaiting, ...reasons])];
+                    const summary = notices.slice(0, 2).join('。') + (notices.length > 2 ? '，另有 ' + (notices.length-2) + ' 项' : '');
                     await DB.saveMessage({
-                        charId: char.id,
-                        role: 'system',
-                        type: 'job_card',
-                        content: `⚠️ 求职工作台处理失败：${errMsg}`,
-                        metadata: { source: 'job-error', charName: char.name, charAvatar: char.avatar, isJobError: true },
+                        charId: char.id, role: 'system', type: 'job_card',
+                        content: summary,
+                        metadata: { source: rejected.length ? 'job-error' : 'job-review', isJobError: !!rejected.length },
                     });
-                    const latest = await DB.getRecentMessagesByCharId(char.id, 200);
-                    setMessages(latest);
-                } catch { /* 落库失败就算了 */ }
-                addToast(`💼 求职指令处理失败`, 'error');
+                    setMessages(await replyStep(readRefreshTail));
+                    addToast(awaiting.length ? '上岸计划有资料待核对' : '上岸计划有未处理的项目', rejected.length ? 'error' : 'info');
+                }
+            } catch (e) {
+                addToast('求职资料处理未完成，' + (e as Error).message, 'error');
             }
         }
 
@@ -2034,7 +2037,8 @@ export async function applyAssistantPostProcessing(
         )?.song;
         const actionText = contractTags.length ? contractTags.join('\n') + '\n' + aiContent : aiContent;
         contractTags = [];
-        aiContent = await replyStep(async () => ChatParser.parseAndExecuteActions(actionText, char.id, char.name, addToast, musicHooks, taskHooks, resolveCharTimeZone(char), messageTimestamp, mcdInheritMeta, frozenMusicSong, ctx.replyRun));
+        const homeTurn: HomeTurn = { at:utteranceAt.getTime(), zone:residentTimeZone(char), events:[] };
+        aiContent = await replyStep(async () => ChatParser.parseAndExecuteActions(actionText, char.id, char.name, addToast, musicHooks, taskHooks, resolveCharTimeZone(char), messageTimestamp, mcdInheritMeta, frozenMusicSong, ctx.replyRun, homeTurn));
 
         // ─── Step 4: thinking chain（这一轮的思考链挂在这一轮的第一条气泡上）───
         let pendingThinkingChain: string | null = roundThinkingChain;
@@ -2082,7 +2086,17 @@ export async function applyAssistantPostProcessing(
             .replace(/\[\[INNER_STATE:\s*[\s\S]*?\]\]/g, '')
             .trim();
         if (sanitizedBody) {
+            homeTexts = homeTurn.events.length ? [] : undefined;
             await replyStep(async () => renderAndPersist(aiContent, pendingThinkingChain));
+            if (homeTexts?.length) {
+                try {
+                    const {linkHomeTurn} = await import('./homeOps');
+                    await linkHomeTurn(char.id, homeTurn, homeTexts);
+                } catch {
+                    addToast('物品已记录，未能关联原消息', 'info');
+                }
+                homeTexts = undefined;
+            }
             spokeAny = true;
         } else if (isLastRound && (skipSecondPassLLM
             // 云端回放：工具在 worker 那边跑过了，只剩标签说明这一轮本来是要回连的。
@@ -2159,6 +2173,8 @@ export async function applyAssistantPostProcessing(
     let roundThinkingChain = round1ThinkingChain;
     /** 上一轮没写完、留到这一轮接上的长日记块。 */
     let diaryCarry = '';
+    /** 最后展示的那一轮来自哪次模型输出；回连请求失败时那一轮没展示新内容，置空不标。 */
+    let finalOutputData: any = initialData;
     for (let round = 0; ; round++) {
         const scan = skipSecondPassLLM ? null : classifyLLMOutput(aiContent, LOCAL_DATA_TAGS);
         if (!scan || scan.kind !== 'tool-request') {
@@ -2217,11 +2233,14 @@ export async function applyAssistantPostProcessing(
                 signal: ctx.replyRun?.signal,
                 method: 'POST', headers,
                 body: JSON.stringify({ model: effectiveApi.model, messages: loopMessages, temperature: 0.8, max_tokens: dialogueMaxTokens(effectiveApi), stream: false }),
+                // 回连轮空着时下面有「嗯...」兜底；报错的话这一轮直接收尾，兜底反而跑不到
+                __sullyAllowEmptyOutput: true,
             }, 2, 0, { ...apiLogMeta, purpose }));
         } catch (roundErr: any) {
             ctx.replyRun?.check();
             console.error('[PostProcess] 回连请求失败，用已经展示的内容收尾:', roundErr?.message);
             if (diaryCarry) traceDroppedDiary('request-failed', diaryCarry.length);
+            finalOutputData = null;
             break;
         } finally {
             setRecallStatus('');
@@ -2239,5 +2258,24 @@ export async function applyAssistantPostProcessing(
             diaryCarry = '';
         }
         roundThinkingChain = extractThinkingChain(roundData);
+        finalOutputData = roundData;
+    }
+
+    // 话说到一半被输出上限截断：内容照常保留，只在这一轮最后一条正文气泡上记一笔，界面标一行小字。
+    const roundTruncated = (ctx.outputLimitTruncated === true && toolRounds === 0)
+        || (ctx.markOutputLimitTruncation && isTruncatedCompletionAtOutputLimit(finalOutputData));
+    if (!roundTruncated && supplyMessages.length) {
+        try {
+            const {settleHomeSupplies} = await import('./homeOps');
+            for (const id of supplyMessages) await replyStep(() => settleHomeSupplies(char.id,id));
+        } catch {
+            ctx.replyRun?.check();
+            addToast('补给未能自动记下，可在栖居核对原话','error');
+        }
+    }
+    if (roundTruncated && roundLastTextId !== undefined) {
+        const truncatedId = roundLastTextId;
+        await replyStep(async () => DB.updateMessageMetadata(truncatedId, previous => ({ ...(previous || {}), outputLimitTruncated: true })));
+        setMessages(await replyStep(readRefreshTail));
     }
 }

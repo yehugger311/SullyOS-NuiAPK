@@ -1,5 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { DB } from './db';
+import {DEFAULT_JH_SETTINGS} from './jobHuntSettings';
 import { readHelpDeskSettings } from './sullyHelpSettings';
+import { NAV_APPEARANCE_KEY } from './floatingSettings';
 
 vi.mock('./activeMsgStore', async importOriginal => {
     const actual = await importOriginal<typeof import('./activeMsgStore')>();
@@ -12,6 +15,52 @@ vi.mock('./customApps/installed', () => ({ getInstalledCustomAppsSnapshot: () =>
 
 const base = { isDataLoaded: true, apiConfig: {}, memoryPalaceConfig: { lightLLM: {}, embedding: {} }, realtimeConfig: {}, theme: {} } as any;
 
+it('只向指定角色的设置答疑提供本轮求职开关，不带私人资料或计划名', async()=>{
+    const role={id:'private-role',jobHuntEnabled:true} as any;
+    const access={enabled:true,collect:true,autoOrganize:true,checkIn:true,pauseUntil:Date.now()+60000,inject:DEFAULT_JH_SETTINGS.inject,aiPerms:DEFAULT_JH_SETTINGS.aiPerms};
+    const plans=vi.spyOn(DB,'getJobPlans').mockResolvedValue({id:'plans',active:'main',entries:[{id:'main',title:'私人计划名',roles:{[role.id]:access}}]});
+    try {
+        await readHelpDeskSettings(base);
+        expect(plans).not.toHaveBeenCalled();
+        const view=await readHelpDeskSettings(base,role);
+        expect(view).toMatchObject({指定角色设置:{上岸计划:{连续收件:true,新资料自动整理:true,允许整理:true,单聊关心:'已暂停'}}});
+        expect(JSON.stringify(view)).not.toMatch(/私人计划名|private-role|pauseUntil/);
+        access.enabled=false;
+        expect(await readHelpDeskSettings(base,role)).toMatchObject({指定角色设置:{上岸计划:'未委托'}});
+    } finally {plans.mockRestore();}
+});
+
+it('只给十一号展示已生效的透眼、后发浅色和基础头皮开关，不带作品内容', async () => {
+    const summary = async (project: unknown) => {
+        const result = await readHelpDeskSettings(base, { id: 'a', chibiStudio: { vectorPet: { project, updatedAt: 1 } } } as any);
+        expect(JSON.stringify(result)).not.toContain('PRIVATE_FACE');
+        return result;
+    };
+    const absent = await summary(undefined);
+    expect(absent).not.toHaveProperty('指定角色设置.桌宠眼睛透过头发');
+    expect(absent).not.toHaveProperty('指定角色设置.桌宠眉毛透过头发');
+    expect(absent).not.toHaveProperty('指定角色设置.桌宠后发浅色');
+    expect(absent).not.toHaveProperty('指定角色设置.桌宠基础头皮');
+    const off = { 指定角色设置: { 桌宠眼睛透过头发: false, 桌宠后发浅色: false, 桌宠基础头皮: false } };
+    expect(await summary({ version: 17, eyeOverlay: true, rearHairLight: true })).toMatchObject(off);
+    expect(await summary({ eyesOverHair: 'PRIVATE_FACE', rearHairLight: 'PRIVATE_FACE' })).toMatchObject(off);
+    for (const eyesOverHair of [true, false]) {
+        const project = { version: 18, eyesOverHair, rearHairLight: !eyesOverHair, artwork: 'PRIVATE_FACE' };
+        expect(await summary({ ...project, version: 19 })).toHaveProperty('指定角色设置.桌宠眉毛透过头发', eyesOverHair);
+        expect(await summary(project)).toMatchObject({ 指定角色设置: {
+            桌宠眼睛透过头发: eyesOverHair, 桌宠眉毛透过头发: false, 桌宠后发浅色: !eyesOverHair, 桌宠基础头皮: false,
+        } });
+    }
+    for (const body of ['01', '02']) {
+        const project = { version: 19, figure: { body, edits: 'PRIVATE_FACE' } };
+        expect(await summary(project)).toHaveProperty('指定角色设置.桌宠基础头皮', true);
+        expect(await summary({ ...project, hairBase: false })).toHaveProperty('指定角色设置.桌宠基础头皮', false);
+        expect(await summary({ ...project, version: 18, hairBase: true })).toHaveProperty('指定角色设置.桌宠基础头皮', false);
+    }
+    for (const body of ['original', 'PRIVATE_FACE', undefined]) {
+        expect(await summary({ version: 19, figure: { body }, hairBase: true })).toHaveProperty('指定角色设置.桌宠基础头皮', false);
+    }
+});
 it('summarizes the manual avatar choice without sending the whitebox stylesheet', async () => {
     const role = { id: 'a', chromeCustomCss: '.PRIVATE_AVATAR { display: none }' };
     const manual = { enabled: true, chatAvatarLayoutManual: true, chatAvatarVisibility: 'hide_ai', chatAvatarPlacement: 'above_group' };
@@ -25,6 +74,15 @@ it('summarizes the manual avatar choice without sending the whitebox stylesheet'
 afterEach(() => {
     ios.on = false;
     installed.snapshot = { apps: [], loaded: false };
+});
+
+it('Sully-11 能看出悬浮球改过颜色和图片，不读取具体色号或图片内容到回答里', async () => {
+    localStorage.setItem(NAV_APPEARANCE_KEY, JSON.stringify({ color: '#c0ffee', image: 'data:image/png;base64,AAAA' }));
+    try {
+        const summary = await readHelpDeskSettings(base);
+        expect(summary).toMatchObject({ 悬浮球样式: '改色加图' });
+        expect(JSON.stringify(summary)).not.toMatch(/#c0ffee|data:image/);
+    } finally { localStorage.removeItem(NAV_APPEARANCE_KEY); }
 });
 
 it('Sully-11 读到自定义 App 的个数，App 的名字、标识和授权给了哪些角色都不带', async () => {
@@ -41,11 +99,11 @@ it('Sully-11 读到自定义 App 的个数，App 的名字、标识和授权给�
     expect(JSON.stringify(result)).not.toContain('PRIVATE');
 });
 
-it('安装列表还没载入时说明不可判断，iOS 安装包不给这一项', async () => {
+it('安装列表还没载入时说明不可判断，iOS 安装包也给这一项', async () => {
     expect((await readHelpDeskSettings(base) as Record<string, unknown>).自定义App).toBe('列表还没载入，本轮不可判断');
     ios.on = true;
     installed.snapshot = { apps: [], loaded: true };
-    expect('自定义App' in await readHelpDeskSettings(base)).toBe(false);
+    expect((await readHelpDeskSettings(base) as Record<string, unknown>).自定义App).toMatchObject({ 已安装数: 0 });
 });
 
 it('Live2D 校准答疑只读取数量，模型作者的分组和部件名称留在本机', async () => {

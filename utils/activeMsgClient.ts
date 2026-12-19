@@ -3,6 +3,8 @@ import { getThinkingChainSettings } from './thinkingChainPrompt';
 import { BILINGUAL_TAIL_REMINDER, buildChatOutputStylePrompt, readChatTranslationConfig } from './chatOutputStylePrompt';
 import { buildReproductionTask, DIAGNOSTIC_NAMESPACE, diagnosticRunId, type DiagnosticEvent } from './amsgReproduction';
 import { resolveDialogueApi } from './characterApi';
+import { resolveAuxiliaryApi } from './apiSlots';
+import { canSendModelToWorker } from './amsgModelTarget';
 import { isMonthlyRecallEnabled } from './monthlyRecall';
 import { isAnthropicEndpoint } from './llmEndpoint';
 import { registerScheduledToolEnv, resolveScheduledLlmParams } from './dialogueLlmParams';
@@ -172,6 +174,7 @@ import {
   type SubscribeFailureKind,
 } from './pushSubscribeShared';
 import { isUnifiedPushPlatform } from './unifiedPushPlugin';
+import { IS_WINDOWS_APP, windowsDelivery, windowsSubscription } from './windowsDelivery';
 import { ensureIosNativeSubscription, getIosNativePushStatus, isIosNativePushPlatform } from './iosNativePush';
 import {
   buildThirdPartyClickUrl,
@@ -194,7 +197,7 @@ export interface ActiveMsg2PushStatus {
   hasSubscription: boolean;
   vapidConfigured: boolean;
   detail?: string;
-  transport?: 'web-push' | 'unified-push' | 'native-poll' | 'third-party' | 'apns';
+  transport?: 'web-push' | 'unified-push' | 'native-poll' | 'third-party' | 'apns' | 'desktop-poll';
   distributor?: string | null;
   needsDistributor?: boolean;
   thirdPartyProvider?: ThirdPartyPushProvider;
@@ -469,6 +472,7 @@ export const fetchWorkerTickReport = async (): Promise<AmsgTickReportResult> => 
 
 /** probeWorkerVersion 的回执：版本对不对，外加那台 Worker 自动更新的近况。 */
 export interface AmsgWorkerVersionProbe {
+  outboxPreview?: boolean;
   /** ahead = Worker 比 App 新：App 还是缓存的旧构建，刷新页面就对上了，不该去更新 Worker。 */
   state: 'current' | 'outdated' | 'ahead' | 'unknown';
   /** 那台 Worker 自报的版本；老 bundle 不报就是 null。 */
@@ -678,15 +682,20 @@ const initializeClient = (config: ActiveMsg2GlobalConfig) => {
 // 主动消息 2.0 的排程口径跟随上游 v3.13：角色默认对话 API（dialogueApi）> 全局。
 // 旧「单独 API」字段（useSecondaryApi/secondaryApi）不再参与取值，与凭据行
 // （amsgLlmCredentials.buildCharChatCredRow）保持同一口径。
-const resolveApiConfig = (char: CharacterProfile, _config: ActiveMsg2CharacterConfig, apiConfig: APIConfig) => {
-  const source = resolveDialogueApi(apiConfig, char);
+function requireWorkerModel(modelUrl: string, config: ActiveMsg2GlobalConfig) {
+  if (!canSendModelToWorker(modelUrl, config.workerUrl)) {
+    throw new Error('后台无法访问这个模型地址，请在本机使用或更换接口。');
+  }
+}
 
+function scheduledApi(source: APIConfig, global: ActiveMsg2GlobalConfig) {
+  if (source.baseUrl) requireWorkerModel(source.baseUrl, global);
   if (!source.baseUrl || !source.apiKey || !source.model) {
     throw new Error('主动消息 2.0 缺少可用的 API URL / Key / Model。');
   }
 
   return source;
-};
+}
 
 /**
  * 定时类云端生成的采样温度、输出上限和思考参数（见 dialogueLlmParams）。模型名的终值
@@ -744,10 +753,8 @@ const hasCloudEmotionEval = (char: CharacterProfile): boolean =>
 /** 存量内联任务的凭据补丁，与新排程一样取聊天主 API。 */
 const resolveTaskCredentialUpdates = (
   char: CharacterProfile,
-  config: ActiveMsg2CharacterConfig,
-  apiConfig: APIConfig,
+  active: APIConfig,
 ): Record<string, unknown> => {
-  const active = resolveApiConfig(char, config, apiConfig);
   return {
     apiUrl: normalizeChatApiUrl(active.baseUrl, active.apiType),
     apiKey: active.apiKey,
@@ -815,13 +822,15 @@ export const isClientStateDeleteReady = async (): Promise<boolean> => {
  */
 const putLlmCredentialRows = async (
   rows: LlmCredentialRow[],
-  options: { force?: boolean; client?: ReiClient } = {},
+  options: { force?: boolean; config?: ActiveMsg2GlobalConfig } = {},
 ): Promise<number> => {
+  const config = options.config ?? await ensureWorkerReady();
+  for (const row of rows) requireWorkerModel(row.value.apiUrl, config);
   const assertWriteCurrent = captureCloudWriteCheck(rows.flatMap(row => { const owner = parseCharCredId(row.credId); return owner ? [owner.charId] : []; }));
   const pending = options.force ? rows : pickChangedCredRows(rows);
   await requireAnthropicWorker(rows.map(row => row.value.apiUrl));
   if (pending.length === 0) return 0;
-  const client = options.client ?? await initializeClient(await ensureWorkerReady());
+  const client = await initializeClient(config);
   assertWriteCurrent();
   for (const batch of chunkCredRows(pending)) {
     const response = await client.putLlmCredentials(batch.map(row => stampCloudWrite(client, row)));
@@ -2561,6 +2570,7 @@ const fetchWithAuthRaw = async (
   config: ActiveMsg2GlobalConfig,
   init: RequestInit,
   phase = '接口',
+  beforeFetch?: () => Promise<void>,
 ): Promise<{ status: number; body: any }> => {
   const headers = new Headers(init.headers);
   if (config.serverToken) headers.set('X-Client-Token', config.serverToken);
@@ -2570,6 +2580,7 @@ const fetchWithAuthRaw = async (
   if (gzipped) headers.set('Content-Encoding', 'gzip');
 
   let status: number | undefined;
+  if (beforeFetch) await beforeFetch();
   try {
     const response = await fetch(`${resolveWorkerFetchBase(config.workerUrl, config.useRelay, config.relayToken)}/${path}`, {
       ...init,
@@ -2691,6 +2702,7 @@ export const ActiveMsgClient = {
   /** 独立测试配置只存在加密任务里；不重建订阅、不覆盖任何角色凭据。 */
   async scheduleReproduction(runId: string, api: { baseUrl: string; apiKey: string; model: string; temperature?: number }, delaySeconds: number): Promise<{ uuid: string; dueAt: number }> {
     const config = await ensureWorkerReady();
+    requireWorkerModel(api.baseUrl, config);
     const probe = await fetchWithAuth('config-check', config, { method: 'GET', signal: AbortSignal.timeout(8000) }, '复现能力检查');
     if (probe?.data?.diagnosticReproduction !== 1) throw new Error('请先在设置中更新主动消息 Worker，再开始复现。');
     const client = await initializeClient(config);
@@ -2782,6 +2794,7 @@ export const ActiveMsgClient = {
             : `第三方推送：${providerMeta.shortLabel}`,
       };
     }
+    if (IS_WINDOWS_APP) return windowsDelivery(workerConfigured, workerConfigured ? await this.getRemotePushSubscription() : null);
     if (isIosNativePushPlatform()) {
       try {
         const { permission, localEndpoint } = await getIosNativePushStatus();
@@ -2894,7 +2907,7 @@ export const ActiveMsgClient = {
     };
   },
 
-  async ensurePushSubscription() {
+  async ensurePushSubscription(mustExist = false) {
     const globalConfig = await ensureGlobalReady();
     if (globalConfig.pushMode === 'third-party') {
       const validation = validateThirdPartyPushConfig(globalConfig.thirdPartyPush);
@@ -2906,6 +2919,7 @@ export const ActiveMsgClient = {
         token: validation.normalized.token,
         serverUrl: validation.normalized.serverOrigin,
       });
+      if (IS_WINDOWS_APP) windowsSubscription(await this.getRemotePushSubscription(), endpoint, mustExist);
       const clickUrl = typeof window !== 'undefined' && window.location
         ? buildThirdPartyClickUrl(`${window.location.origin}${window.location.pathname}`)
         : undefined;
@@ -2915,6 +2929,7 @@ export const ActiveMsgClient = {
       };
     }
 
+    if (IS_WINDOWS_APP) return windowsSubscription(await this.getRemotePushSubscription(), undefined, mustExist);
     if (isIosNativePushPlatform()) return ensureIosNativeOrThrow();
 
     if (isUnifiedPushPlatform()) {
@@ -3043,6 +3058,7 @@ export const ActiveMsgClient = {
    */
   async deleteRemotePushSubscription(): Promise<void> {
     const config = await ensureWorkerReady();
+    if (IS_WINDOWS_APP) await this.ensurePushSubscription();
     const client = await initializeClient(config);
     try {
       await client.deletePushSubscription();
@@ -3060,6 +3076,7 @@ export const ActiveMsgClient = {
    */
   async resetPushSubscription(): Promise<void> {
     const globalConfig = await ensureGlobalReady();
+    if (IS_WINDOWS_APP) return this.registerPushSubscription();
     const iosNative = globalConfig.pushMode !== 'third-party' && isIosNativePushPlatform();
     if (globalConfig.pushMode === 'third-party' || isUnifiedPushPlatform() || iosNative) {
       const config = await ensureWorkerReady();
@@ -3104,6 +3121,7 @@ export const ActiveMsgClient = {
    */
   async deepResetPushSubscription(): Promise<void> {
     const globalConfig = await ensureGlobalReady();
+    if (IS_WINDOWS_APP) return this.registerPushSubscription();
     if (globalConfig.pushMode === 'third-party' || isUnifiedPushPlatform() || isIosNativePushPlatform()) {
       await this.resetPushSubscription();
       return;
@@ -3156,6 +3174,7 @@ export const ActiveMsgClient = {
    */
   async reconcilePushSubscription(): Promise<'registered' | 'skipped' | 'failed'> {
     const globalConfig = await ensureGlobalReady();
+    if (IS_WINDOWS_APP) return 'skipped';
     if (!isAmsg2WorkerActive(globalConfig)) return 'skipped';
     if (globalConfig.pushMode === 'third-party') {
       if (!validateThirdPartyPushConfig(globalConfig.thirdPartyPush).ok) return 'skipped';
@@ -3392,6 +3411,16 @@ export const ActiveMsgClient = {
       }));
   },
 
+  async withdrawQueuedJob(uuid: string): Promise<boolean> {
+    const config = await ensureWorkerReady();
+    const response = await fetchWithAuth('withdraw-queued', config, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uuid }),
+    }, '撤回未启动的云端生成');
+    return response?.success === true && response.data?.withdrawn === uuid;
+  },
+
   /**
    * 取消一个远端任务。**幂等**：远端已经没有这一条（一次性任务发完就删行、或在别处
    * 取消过），amsg-server 回 404 `TASK_NOT_FOUND`，那正是取消要达到的终态，算成功并
@@ -3475,6 +3504,7 @@ export const ActiveMsgClient = {
    */
   async listOutboxEntries(): Promise<AmsgOutboxEntry[]> {
     const config = await ensureWorkerReady();
+    if (IS_WINDOWS_APP) await this.ensurePushSubscription(true);
     const client = await initializeClient(config);
     const collected: AmsgOutboxEntry[] = [];
     let since: number | undefined;
@@ -3531,6 +3561,7 @@ export const ActiveMsgClient = {
     const ids = Array.from(new Set(messageIds.filter((id) => typeof id === 'string' && !!id)));
     if (ids.length === 0) return;
     const config = await ensureWorkerReady();
+    if (IS_WINDOWS_APP) await this.ensurePushSubscription(true);
     const client = await initializeClient(config);
     let failed = 0;
     let lastError: unknown = null;
@@ -3617,6 +3648,7 @@ export const ActiveMsgClient = {
     const assertWriteCurrent = captureCloudWriteCheck([params.char.id]);
     const { char, config, task, replaceTaskUuid, userProfile, groups, realtimeConfig, apiConfig } = params;
     const globalConfig = await ensureWorkerReady();
+    const scheduled = task.mode === 'fixed' ? undefined : scheduledApi(resolveDialogueApi(apiConfig, char), globalConfig);
     const client = await initializeClient(globalConfig);
     assertWriteCurrent();
     // 任务体不带订阅，worker 到点读用户级那一份——所以建任务前先把它登记上去。
@@ -3695,7 +3727,7 @@ export const ActiveMsgClient = {
       if (!userMessage) throw new Error('固定消息模式需要填写消息内容。');
       payload.userMessage = userMessage;
     } else {
-      const activeApi = resolveApiConfig(char, config, apiConfig);
+      const activeApi = scheduled!;
       await requireAnthropicWorker([normalizeChatApiUrl(activeApi.baseUrl, activeApi.apiType)]);
       // 「本次任务」指令随任务 metadata 走，worker 到点拿它填 fire_pack 的指令槽。
       // 离开后消息的说法由 worker 到点按 fire_pack.awayAnchor 现算，这一份是旧包缺字段时的兜底。
@@ -3717,6 +3749,7 @@ export const ActiveMsgClient = {
         payload.credRefs = { chat: credRow.credId };
         // 到点与主生成并行的情绪评估（fire_pack.emotionEval）读这一行；判定与打包时同一个开关。
         emotionRow = hasCloudEmotionEval(char) ? buildCharEmotionCredRow(char.id, apiConfig.emotionApi, apiConfig) : null;
+        if (hasCloudEmotionEval(char)) requireWorkerModel(resolveAuxiliaryApi(apiConfig.emotionApi, apiConfig).baseUrl, globalConfig);
         if (emotionRow) payload.credRefs.emotion = emotionRow.credId;
       } else {
         payload.apiUrl = normalizeChatApiUrl(activeApi.baseUrl, activeApi.apiType);
@@ -3764,7 +3797,7 @@ export const ActiveMsgClient = {
     // 凭据行要先在云端存在：上游建任务前会挨个查引用，缺一个就 409 CREDENTIAL_NOT_FOUND。
     // 只在值变过时真的发请求（指纹底账），所以常态下这一步一个请求都不发。
     const credRows = [credRow, emotionRow].filter((row): row is LlmCredentialRow => !!row);
-    if (credRows.length) await putLlmCredentialRows(credRows, { client });
+    if (credRows.length) await putLlmCredentialRows(credRows, { config: globalConfig });
 
     const postSchedule = async () => {
       params.signal?.throwIfAborted();
@@ -3788,7 +3821,7 @@ export const ActiveMsgClient = {
     if (!response?.success && response?.error?.code === 'CREDENTIAL_NOT_FOUND' && credRows.length) {
       console.warn(`${ACTIVE_MSG_RUNTIME_HEADER} 云端没有这行凭据，补传后重排一次`, credRows.map((row) => row.credId));
       forgetCredIds(credRows.map((row) => row.credId));
-      await putLlmCredentialRows(credRows, { force: true, client });
+      await putLlmCredentialRows(credRows, { force: true, config: globalConfig });
       response = await postSchedule();
     }
 
@@ -3950,6 +3983,7 @@ export const ActiveMsgClient = {
   }): Promise<{ uuid: string; dispatch?: AmsgInstantDispatch }> {
     const assertWriteCurrent = captureCloudWriteCheck([params.charId]);
     const globalConfig = await ensureWorkerReady();
+    requireWorkerModel(params.credRow.value.apiUrl, globalConfig);
     const client = await initializeClient(globalConfig);
     assertWriteCurrent();
 
@@ -3966,7 +4000,7 @@ export const ActiveMsgClient = {
       updatedAt: now,
     }], '上传后台任务输入');
 
-    await putLlmCredentialRows([params.credRow], { client, force: params.forceCredUpload });
+    await putLlmCredentialRows([params.credRow], { config: globalConfig, force: params.forceCredUpload });
 
     const payload: Record<string, any> = {
       ...(params.uuid ? { uuid: params.uuid } : {}),
@@ -4003,7 +4037,7 @@ export const ActiveMsgClient = {
         immediate:!future, ...(future && { firstSendTime:new Date(stop.firstSendTime).toISOString() }),
         metadata:{...payload.metadata, voyageStopIndex:stop.stopIndex ?? index, ...(stop.voyageWakeAt && {voyageWakeAt:stop.voyageWakeAt})} } : payload);
       try {
-        return await fetchWithAuth('schedule-message', globalConfig, {
+        const { status, body } = await fetchWithAuthRaw('schedule-message', globalConfig, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -4012,6 +4046,16 @@ export const ActiveMsgClient = {
           },
           body: JSON.stringify(encrypted),
         }, '创建后台任务');
+        if (params.kind === 'cloud-gen' && body?.success !== true) {
+          const code = body?.error?.code;
+          const beforeCreate = code === 'PUSH_SUBSCRIPTION_LOOKUP_FAILED' || code === 'LLM_CREDENTIALS_LOOKUP_FAILED'
+            || code === 'PUSH_SUBSCRIPTION_NOT_SUPPORTED' || code === 'LLM_CREDENTIALS_NOT_SUPPORTED' || code === 'VAPID_CONFIG_ERROR';
+          const rejected = status >= 400 && status < 500 && status !== 408 && code !== 'TASK_UUID_CONFLICT';
+          if (body?.success !== false || !code || !(rejected || beforeCreate)) {
+            throw new Error('云端任务回执待核对');
+          }
+        }
+        return body;
       } catch (error) {
         // 请求发出去了却没等到答复（断网、超时、连接被掐）：这条任务可能已经在远端建
         // 起来了。挂个标记交给调用方，别让它把这种情形当成「没交出去」——见
@@ -4031,7 +4075,7 @@ export const ActiveMsgClient = {
       if (!response?.success && response?.error?.code === 'CREDENTIAL_NOT_FOUND') {
         console.warn(`${ACTIVE_MSG_RUNTIME_HEADER} 云端没有这行凭据，补传后重排一次`, params.credRow.credId);
         forgetCredIds([params.credRow.credId]);
-        await putLlmCredentialRows([params.credRow], { force: true, client });
+        await putLlmCredentialRows([params.credRow], { force: true, config: globalConfig });
         response = await postSchedule(index);
       }
 
@@ -4073,6 +4117,8 @@ export const ActiveMsgClient = {
    */
   async sendInstantChat(params: {
     uuid?: string;
+    beforePost?: (clientTaskId: string) => void;
+    onRefused?: () => void;
     signal?: AbortSignal;
     char: CharacterProfile;
     /** 本地生成会 POST 给 /chat/completions 的那串 fullMessages，原样带上去。 */
@@ -4113,7 +4159,7 @@ export const ActiveMsgClient = {
     sarModule?: AmsgSarModuleSnapshot;
     /** 上一条还没被认领的即时对话任务，连发两条时用它顶掉（合并成一起回）。 */
     supersedesUuid?: string;
-  }): Promise<{ uuid: string; clientTaskId: string }> {
+  }): Promise<{ uuid: string; clientTaskId: string; needsWorkerUpdate?: boolean }> {
     params.signal?.throwIfAborted();
     const assertWriteCurrent = captureCloudWriteCheck([params.char.id]);
     const { char, chatMessages, api, userProfile, groups, realtimeConfig } = params;
@@ -4122,6 +4168,8 @@ export const ActiveMsgClient = {
       throw new Error('即时对话没发出去：聊天 API 地址、密钥或模型没配齐。');
     }
     const globalConfig = await ensureWorkerReady();
+    requireWorkerModel(api.baseUrl, globalConfig);
+    if (params.emotionEval?.api) requireWorkerModel(params.emotionEval.api.baseUrl, globalConfig);
     const client = await initializeClient(globalConfig);
     assertWriteCurrent();
 
@@ -4283,17 +4331,42 @@ export const ActiveMsgClient = {
     // 挨个查引用）。只有值跟底账不一样才真的发请求，常态下是零请求；新 bundle 上它最多是
     // 值刚变的那一轮多写一遍。
     params.signal?.throwIfAborted();
-    if (credRows.length > 0) await putLlmCredentialRows(credRows, { client });
+    if (credRows.length > 0) await putLlmCredentialRows(credRows, { config: globalConfig });
 
-    const postInstantChatOnce = () => {
+    let needsWorkerUpdate = false;
+    const postInstantChatOnce = async () => {
       params.signal?.throwIfAborted();
       // 已发出的受理请求读完 UUID 后再取消，避免请求断开却留下不知道身份的任务。
-      return fetchWithAuthRaw('instant-chat', globalConfig, {
+      const response = await fetchWithAuthRaw('instant-chat', globalConfig, {
         method: 'POST',
         // 外壳是明文：里头两个信封已经加密好，别再给外壳挂加密头（包装层会当它是整体密文）。
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ statePayload, taskPayload: encryptedTask, ...(credPayload ? { credPayload } : {}) }),
-      }, '即时对话');
+      }, '即时对话', async () => {
+        const current = await ensureWorkerReady();
+        if (current.instantChatEnabled === false || current.workerUrl !== globalConfig.workerUrl || current.userId !== globalConfig.userId) {
+          throw new Error('即时对话连接已更换，请重新发送');
+        }
+        assertWriteCurrent();
+        params.signal?.throwIfAborted();
+        params.beforePost?.(clientTaskId);
+      });
+      const { status, body } = response;
+      const error = body?.error;
+      // 起跳器未配置时任务已经落库，cron 仍会消费它。
+      const acceptedUuid = error?.uuid ?? body?.uuid;
+      if (status === 503 && typeof acceptedUuid === 'string' && acceptedUuid) {
+        needsWorkerUpdate = error?.code === 'INSTANT_CHAT_WORKER_OUTDATED';
+        return { status: 202, body: { uuid: acceptedUuid } };
+      }
+      if (status !== 202 && (
+        (status >= 400 && status < 500 && status !== 408 && status !== 409 && !!error?.code)
+        || error?.code === 'CHAT_BLOBS_MISSING'
+        || isCredentialNotFound(body)
+        || ['INSTANT_CHAT_BLOBS_CHECK_FAILED', 'INSTANT_CHAT_STATE_FAILED', 'INSTANT_CHAT_STATE_STALE',
+          'INSTANT_CHAT_CREDENTIALS_FAILED'].includes(error?.code)
+      )) params.onRefused?.();
+      return response;
     };
     // 云端说缺哪几张图就补哪几张，补完重发一次。有没有、缺哪张只听云端的：本机不记
     // 「传过什么」，那本账跟云端对不上的时候（清过云端、换过 Worker、过了保留期）只会坏事。
@@ -4316,7 +4389,7 @@ export const ActiveMsgClient = {
     if (status !== 202 && credRows.length > 0 && isCredentialNotFound(body)) {
       console.warn(`${ACTIVE_MSG_RUNTIME_HEADER} 云端没有这一轮引用的凭据，补传后重发一次`);
       forgetCredIds(credRows.map((row) => row.credId));
-      await putLlmCredentialRows(credRows, { force: true, client });
+      await putLlmCredentialRows(credRows, { force: true, config: globalConfig });
       ({ status, body } = await postInstantChat());
     }
     // 云端拒收了这一轮的状态：不是内容有问题，是这台设备盖的时间戳跨不过云端那一行
@@ -4337,7 +4410,7 @@ export const ActiveMsgClient = {
     // worker 说凭据行已经照这一轮覆盖过了：底账跟着对齐，后台补传和排程那几条路才不会
     // 拿一份过期的「传过什么」去判断。旧 bundle 不回这个键，不记。
     if (body.credentialsSynced === true) rememberCredRows(credRows);
-    return { uuid: body.uuid, clientTaskId };
+    return { uuid: body.uuid, clientTaskId, needsWorkerUpdate };
   },
 
   // 同角色活跃会话租约：只 PUT 这一条几十字节的 chat_presence，不复用胖 fire_pack。
@@ -4699,10 +4772,11 @@ export const ActiveMsgClient = {
       const deployed = typeof body?.data?.workerVersion === 'string' ? body.data.workerVersion : null;
       const autoUpdate = parseSelfUpdateReport(body?.data?.selfUpdate);
       const channel = parseAmsgBundleChannel(body?.data?.bundleChannel);
-      if (!deployed) return { state: 'outdated', deployed: null, expected, autoUpdate, channel };
-      if (deployed === expected) return { state: 'current', deployed, expected, autoUpdate, channel };
+      const capability = body?.data?.outboxPreview === true ? { outboxPreview: true } : {};
+      if (!deployed) return { state: 'outdated', deployed: null, expected, autoUpdate, channel, ...capability };
+      if (deployed === expected) return { state: 'current', deployed, expected, autoUpdate, channel, ...capability };
       const order = compareBundleVersions(deployed, expected);
-      return { state: order !== null && order > 0 ? 'ahead' : 'outdated', deployed, expected, autoUpdate, channel };
+      return { state: order !== null && order > 0 ? 'ahead' : 'outdated', deployed, expected, autoUpdate, channel, ...capability };
     } catch {
       return { state: 'unknown', deployed: null, expected, autoUpdate: null, channel: null };
     } finally {
@@ -4934,6 +5008,7 @@ export const ActiveMsgClient = {
     updates: Record<string, unknown>,
   ): Promise<{ updated: number; failed: string[] }> {
     const config = await ensureWorkerReady();
+    if (typeof updates.apiUrl === 'string') requireWorkerModel(updates.apiUrl, config);
     const client = await initializeClient(config);
     let updated = 0;
     const failed: string[] = [];
@@ -4967,16 +5042,22 @@ export const ActiveMsgClient = {
     /** 全局刷新已读过列表时复用，避免每个角色再读一遍。 */
     remoteTasks?: any[];
   }): Promise<{
-    status: 'no-tasks' | 'ok' | 'partial';
+    status: 'no-tasks' | 'ok' | 'partial' | 'local-model';
     updated: number;
     failed: number;
+    skipped?: number;
   }> {
     const aiTaskUuids = params.tasks
       .filter((t) => t.mode !== 'fixed')
       .map((t) => t.taskUuid);
     if (aiTaskUuids.length === 0) return { status: 'no-tasks', updated: 0, failed: 0 };
 
-    const inlineUpdates = resolveTaskCredentialUpdates(params.char, params.config, params.apiConfig);
+    const global = await ensureWorkerReady();
+    const model = resolveDialogueApi(params.apiConfig, params.char);
+    const skipped = { status: 'local-model' as const, updated: 0, failed: 0, skipped: aiTaskUuids.length };
+    if (model.baseUrl && !canSendModelToWorker(model.baseUrl, global.workerUrl)) return skipped;
+    const active = scheduledApi(model, global);
+    const inlineUpdates = resolveTaskCredentialUpdates(params.char, active);
     await requireAnthropicWorker([String(inlineUpdates.apiUrl || '')]);
     const remoteTasks = params.remoteTasks ?? await this.listAllTasks();
     const remoteByUuid = new Map(remoteTasks.map((task) => [task.uuid, task]));
@@ -4987,10 +5068,13 @@ export const ActiveMsgClient = {
       : null;
     // 引用任务不能写内联凭据；先确保主 API 行存在，再改 chat 引用。其它 purpose 原样保留。
     if (aiTaskUuids.some((uuid) => remoteByUuid.get(uuid)?.credRefs?.chat)) {
+      if (hasCloudEmotionEval(params.char) && !canSendModelToWorker(
+        resolveAuxiliaryApi(params.apiConfig.emotionApi, params.apiConfig).baseUrl, global.workerUrl,
+      )) return skipped;
       await this.putLlmCredentials(emotionRow ? [credRow, emotionRow] : [credRow]);
     }
     // 模型参数跟凭据一起刷：任务行里冻的是排程那一刻的值，改了温度之后下一次到点就该用新的。
-    const llmUpdates = resolveTaskLlmParamUpdates(params.char, resolveApiConfig(params.char, params.config, params.apiConfig));
+    const llmUpdates = resolveTaskLlmParamUpdates(params.char, active);
     let updated = 0;
     let failed = 0;
     for (const uuid of aiTaskUuids) {
@@ -5010,9 +5094,10 @@ export const ActiveMsgClient = {
    * 即时对话和后台作业各有自己的凭据生命周期，不在这里改它们的请求终值。
    */
   async refreshApiCredentialsForPendingTasks(apiConfig: APIConfig): Promise<{
-    status: 'no-tasks' | 'ok' | 'partial';
+    status: 'no-tasks' | 'ok' | 'partial' | 'local-model';
     updated: number;
     failed: number;
+    skipped?: number;
   }> {
     const { allSpaceCharacters } = await import('./userSpaceCloudSettings');
     const characters = (await allSpaceCharacters()).filter(isAmsg2EnabledForChar);
@@ -5020,6 +5105,7 @@ export const ActiveMsgClient = {
     const remoteTasks = await this.listAllTasks();
     let updated = 0;
     let failed = 0;
+    let skipped = 0;
     let hasTasks = false;
     for (const char of characters) {
       const tasksByUuid = new Map(getPendingTasks(char.activeMsg2Config, Date.now())
@@ -5061,12 +5147,13 @@ export const ActiveMsgClient = {
         });
         updated += result.updated;
         failed += result.failed;
+        skipped += result.skipped ?? 0;
       } catch (error) {
         console.warn(`${ACTIVE_MSG_RUNTIME_HEADER} 任务凭据同步失败，下次重试`, char.id, error);
         failed += tasks.length;
       }
     }
-    return { status: failed ? 'partial' : hasTasks ? 'ok' : 'no-tasks', updated, failed };
+    return { status: failed ? 'partial' : skipped ? 'local-model' : hasTasks ? 'ok' : 'no-tasks', updated, failed, ...(skipped && { skipped }) };
   },
 
   /**

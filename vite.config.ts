@@ -87,7 +87,7 @@ const resolveShowBuildBadge = (env: Record<string, string>): boolean => {
 const releaseChannel = process.env.RELEASE_CHANNEL === 'canary' ? 'canary' : 'stable';
 const bundledAndroid = process.env.BUNDLED_ANDROID_CHANNELS === '1';
 
-const sharedConfig: UserConfig = {
+const buildConfig = (mode: string, env: Record<string, string>): UserConfig => ({
   resolve: {
     // Live2D subclasses Pixi containers, so both the renderer and the engine
     // must share the same Pixi prototype/extension registry in dev and builds.
@@ -110,7 +110,7 @@ const sharedConfig: UserConfig = {
     pageBuildMetadataPlugin({ buildId: appBuildId, branch: gitInfo.branch, commit: gitInfo.commit, time: buildTime }),
     react(),
     customAppSandboxPlugin(),
-    !bundledAndroid && staticCachePlugin({ buildId: appBuildId, appVersion: releaseUpdateVersion(APP_VERSION_TAG, releaseChannel, appBuildId) }),
+    !bundledAndroid && env.VITE_NATIVE_TARGET !== 'windows' && staticCachePlugin({ buildId: appBuildId, appVersion: releaseUpdateVersion(APP_VERSION_TAG, releaseChannel, appBuildId) }),
     {
       name: 'bake-voice-middleware',
       configureServer(server) {
@@ -123,6 +123,7 @@ const sharedConfig: UserConfig = {
     // Keep feature gating compile-time; only descriptive release metadata moves to HTML.
     __RELEASE_CHANNEL__: JSON.stringify(releaseChannel),
     __BUNDLED_ANDROID_CHANNELS__: JSON.stringify(bundledAndroid),
+    __BUILD_BADGE_VISIBLE__: JSON.stringify(resolveShowBuildBadge(env)),
   },
   // GitHub Pages 发布时使用相对路径，避免仓库子路径导致资源 404
   base: releaseChannel === 'canary' ? CANARY_BASE : process.env.GITHUB_PAGES ? './' : '/',
@@ -202,7 +203,10 @@ const sharedConfig: UserConfig = {
     assetsDir: 'assets/build',
     chunkSizeWarningLimit: 2000,
     rollupOptions: {
-      input: { main: 'index.html', wardrobe: 'chibi-wardrobe.html' },
+      input: {
+        main: 'index.html', wardrobe: 'chibi-wardrobe.html',
+        ...(env.VITE_NATIVE_TARGET === 'windows' ? { shell: 'shell.html', companion: 'desktop-pet.html' } : {}),
+      },
       onwarn(warning, defaultHandler) {
         // 抑制动态导入与静态导入混合的无害警告
         if (warning.message?.includes('dynamic import will not move module into another chunk')) return;
@@ -250,6 +254,11 @@ const sharedConfig: UserConfig = {
             if (id.includes('pixi-filters') || id.includes('@pixi/') || /[\\/]node_modules[\\/]pixi\.js[\\/]/.test(id)) {
               return 'vendor-live2d';
             }
+            // @phosphor-icons/react 也会命中下面的 react 规则。APK 从本机读模块，
+            // 让 Rollup 按实际依赖分配图标，打开 App 时才解析它独用的图标。
+            if (id.includes('@phosphor-icons') && mode === 'capacitor' && env.VITE_NATIVE_TARGET !== 'ios') {
+              return undefined;
+            }
             if (id.includes('react') || id.includes('react-dom') || id.includes('scheduler')) {
               return 'vendor-react';
             }
@@ -270,12 +279,6 @@ const sharedConfig: UserConfig = {
       }
     }
   }
-};
+});
 
-export default defineConfig(({ mode }) => ({
-  ...sharedConfig,
-  define: {
-    ...sharedConfig.define,
-    __BUILD_BADGE_VISIBLE__: JSON.stringify(resolveShowBuildBadge(loadEnv(mode, process.cwd(), 'VITE_'))),
-  },
-}));
+export default defineConfig(({ mode }) => buildConfig(mode, loadEnv(mode, process.cwd(), 'VITE_')));
