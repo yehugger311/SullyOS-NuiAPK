@@ -62,7 +62,7 @@ vi.mock('../db', () => ({
 vi.stubGlobal('window', { dispatchEvent: vi.fn() });
 
 import { PLATE_CONSOLIDATE_KIND, PLATE_CONSOLIDATE_RESULT_KIND } from '../amsgPlateJob';
-import { PLATE_LLM_MAX_TOKENS, PLATE_LLM_TEMPERATURE } from './roomPlateCore';
+import { PLATE_LLM_TEMPERATURE } from './roomPlateCore';
 import { recordCloudApiCall, settleCloudApiCall } from '../apiCallLog';
 import { RoomPlateDB } from './db';
 import {
@@ -148,12 +148,12 @@ afterEach(() => {
 });
 
 describe('交云端整理', () => {
-  it('采样参数用叶子里那两个常量（本地那条路用的是同一份）', async () => {
+  it('温度用叶子常量，不传 maxTokens（避免输出上限把门牌 JSON 切断成半句）', async () => {
     await submit();
 
     const [params] = scheduleBackgroundJob.mock.calls[0] as unknown as [any];
     expect(params.temperature).toBe(PLATE_LLM_TEMPERATURE);
-    expect(params.maxTokens).toBe(PLATE_LLM_MAX_TOKENS);
+    expect(params.maxTokens).toBeUndefined();
   });
 
   it('带上 kind、每块门牌的条目 id 快照，和记忆宫殿副 API 那行凭据', async () => {

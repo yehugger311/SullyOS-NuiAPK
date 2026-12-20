@@ -33,7 +33,6 @@ import {
 } from '../amsgPlateJob';
 import { ROOM_PLATES_UPDATED_EVENT, mutatePlate } from './db';
 import {
-  PLATE_LLM_MAX_TOKENS,
   PLATE_LLM_TEMPERATURE,
   type PlateMaterial,
   mergeCloudPlateEntries,
@@ -331,11 +330,12 @@ export const submitPlateConsolidation = async (args: {
       jobId,
       jobInput,
       credRow,
-      // 与本地那条路同一组采样参数（叶子里那两个常量），别让同一批材料在两条路上
-      // 跑出不一样的门牌：整理是照着材料重排不是创作，温度要压低；四块门牌一次全量
-      // 输出很长，输出上限要给足，不给的话回复会被截断、只能靠解析容错抢救半份。
+      // 与本地那条路同一组采样参数（叶子里那个温度常量），别让同一批材料在两条路上
+      // 跑出不一样的门牌：整理是照着材料重排不是创作，温度要压低。
+      // 不传 maxTokens：四块门牌全量输出成一份 JSON 很长，思考模型的 reasoning token
+      // 会吃掉输出额度，写死 8000 会把 JSON 吐到一半切断、解析容错把半句抢救进门牌。
+      // 交给服务端默认上限，让 JSON 完整吐完。
       temperature: PLATE_LLM_TEMPERATURE,
-      maxTokens: PLATE_LLM_MAX_TOKENS,
     }));
   } catch (error) {
     // 服务端答复了「不行」= 确定没建成，痕迹全收干净，下一轮照常再试。

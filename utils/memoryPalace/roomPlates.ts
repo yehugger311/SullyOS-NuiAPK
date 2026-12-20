@@ -26,7 +26,6 @@ import { MemoryNodeDB, RoomPlateDB, loadOrCreatePlate, mutatePlate } from './db'
 import type { LightLLMConfig } from './pipeline';
 import { safeFetchJson } from '../safeApi';
 import {
-    PLATE_LLM_MAX_TOKENS,
     PLATE_LLM_TEMPERATURE,
     PLATE_LLM_TIMEOUT_MS,
     PLATE_USER_TURN,
@@ -89,10 +88,12 @@ async function callPlateLLM(
                     { role: 'user', content: PLATE_USER_TURN },
                 ],
                 temperature: PLATE_LLM_TEMPERATURE,
-                max_tokens: PLATE_LLM_MAX_TOKENS,
+                // 不发送 max_tokens：四块门牌全量输出成一份 JSON 很长，思考模型的
+                // reasoning token 会吃掉输出额度，写死 8000 会把 JSON 吐到一半切断，
+                // 解析容错再把半句话抢救进门牌（表现为条目不是完整语句）。交给服务端默认上限。
                 stream: false,
             }),
-            __sullyFixedOutputLimit: true,
+            __sullyFixedOutputLimit: false,
         },
         2, PLATE_LLM_TIMEOUT_MS, { appId: 'memorypalace', appName: '记忆宫殿', charId, charName, purpose: '门牌整理' }
     );
