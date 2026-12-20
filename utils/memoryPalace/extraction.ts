@@ -94,8 +94,20 @@ function buildRulesBlock(charName: string, userLabel: string, includeEntities: b
    - 身体状态："${userLabel}感冒了" → pinDays: 5
    不适用：长期事实（生日、喜好）、已经过去的事件、情感记忆。大多数记忆不需要置顶。
 
-**日期标注（date，必填）**：每条消息前缀都带了 \`[YYYY-MM-DD HH:MM]\` 时间戳。每条记忆必须根据**该事件实际发生的那一天**填 date 字段（"YYYY-MM-DD"），而不是套用整批的某一天。同一批对话跨多天时，跨日的记忆要分别标各自的日期。`;
+**日期标注（date，必填）**：每条消息前缀都带了 \`[YYYY-MM-DD HH:MM]\` 时间戳。每条记忆必须根据**该事件实际发生的那一天**填 date 字段（"YYYY-MM-DD"），而不是套用整批的某一天。同一批对话跨多天时，跨日的记忆要分别标各自的日期。
+
+**时间口径（Personal fork）**：上面时间戳与"今天/今晚/昨天"等相对说法，一律按**用户本地时区**理解（时间戳前缀就是用户本地时间）。不要用角色的所在地或角色时区去推断"今天晚上"——角色时区只影响角色自己的作息感，不改变事件实际发生在用户哪一天。例如用户这边还是白天，就不能把消息里的"今晚"记成已经发生的当晚事。`;
 }
+
+/**
+ * Personal fork：剧情手动跳时后，消息 metadata.theaterStoryTimeAt 记着虚拟时刻。
+ * 记忆提炼按虚拟时间标注日期，而不是真实收发时刻——否则跳到"架空 3 月"却记成今天。
+ * 普通消息没有这个字段，回落到真实 timestamp。
+ */
+const memoryTimeOf = (m: Message): number => {
+    const virtual = (m.metadata as Record<string, unknown> | undefined)?.theaterStoryTimeAt;
+    return typeof virtual === 'number' && virtual > 0 ? virtual : m.timestamp;
+};
 
 function buildConversationText(messages: Message[], charName: string, userLabel: string, linkDates = false): string {
     // 每行带 [YYYY-MM-DD HH:MM] 时间戳前缀。
@@ -105,7 +117,7 @@ function buildConversationText(messages: Message[], charName: string, userLabel:
     return messages
         .map((m, index) => {
             const body = (linkDates ? `[M${index}] ` : '') + formatMessageForPrompt(m, charName, userLabel);
-            const ts = m.timestamp;
+            const ts = memoryTimeOf(m);
             if (!ts || ts <= 0) return body;
             const d = new Date(ts);
             const stamp = `[${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}]`;
@@ -125,7 +137,7 @@ function parseMemoryNodesFromBuffer(
 ): MemoryNode[] {
     if (parsed.length === 0) return [];
 
-    const msgTimestamps = messages.map(m => m.timestamp).filter(t => t > 0);
+    const msgTimestamps = messages.map(memoryTimeOf).filter(t => t > 0);
     const firstTs = msgTimestamps[0] ?? Date.now();
     const lastTs = msgTimestamps[msgTimestamps.length - 1] ?? firstTs;
     const midTime = Math.round((firstTs + lastTs) / 2);
@@ -217,7 +229,7 @@ function parseMemoryNodesFromBuffer(
                 if (source && Number.isFinite(source.timestamp) && source.timestamp > 0
                     && hasMatchingRelativeSource(memory.content, formatMessageForPrompt(source, '', ''))) {
                     memory.relativeTimeAnchor = {
-                        dateKey: getLocalDateKey(new Date(source.timestamp)), source: 'message', messageId: source.id,
+                        dateKey: getLocalDateKey(new Date(memoryTimeOf(source))), source: 'message', messageId: source.id,
                     };
                 }
             }
@@ -590,9 +602,9 @@ pinDays 仅在需要置顶时才写，大多数记忆不需要。
 
         console.log(`🏰 [Extraction] 缓冲区提取完成：从 ${messages.length} 条消息中提取 ${parsed.length} 条记忆`);
 
-        // 生成日期标签
-        const firstTs = messages[0]?.timestamp;
-        const lastTs = messages[messages.length - 1]?.timestamp;
+        // 生成日期标签（Personal fork：剧情虚拟时间优先）
+        const firstTs = messages[0] ? memoryTimeOf(messages[0]) : undefined;
+        const lastTs = messages[messages.length - 1] ? memoryTimeOf(messages[messages.length - 1]) : undefined;
         const d1 = (firstTs != null && firstTs > 0) ? new Date(firstTs) : new Date();
         const d2 = (lastTs != null && lastTs > 0) ? new Date(lastTs) : d1;
         const fmt = (d: Date) => `${d.getMonth() + 1}/${d.getDate()}`;

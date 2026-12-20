@@ -1521,13 +1521,15 @@ export const storyTimelineTimestampForCharacter = (entry: StoryTheaterEntry, cha
 export const createStoryTheaterMirrorMessage = (
     entry: StoryTheaterEntry,
     charId: string,
-    central: Pick<Message, 'id' | 'role' | 'content' | 'timestamp'>,
+    central: Pick<Message, 'id' | 'role' | 'content' | 'timestamp'> & { metadata?: Record<string, unknown> },
 ): Omit<Message, 'id'> => ({
     charId, role: central.role, type: 'text', content: central.content, timestamp: central.timestamp,
     metadata: {
         source: 'story_theater_memory', theaterId: entry.id, theaterTitle: entry.title,
         theaterCentralId: central.id, theaterTimestampVersion: 1, theaterReceivedAt: central.timestamp,
         theaterTimelineTimestamp: storyTimelineTimestampForCharacter(entry, charId, central.timestamp),
+        // Personal fork：手动跳时的虚拟时间透传到角色镜像，供记忆提炼按虚拟日期标注。
+        ...(typeof central.metadata?.theaterStoryTimeAt === 'number' ? { theaterStoryTimeAt: central.metadata.theaterStoryTimeAt } : {}),
     },
 });
 

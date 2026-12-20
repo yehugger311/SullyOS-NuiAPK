@@ -690,13 +690,17 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
         purpose = '剧情见面生成',
     ): Promise<string> => {
         const generationSettings = prepareStoryGenerationSettings(settings, entry.omitSamplingParams === true);
+        // Personal fork：剧情输出「不限制」——不再发送 max_tokens，交给服务端按模型默认上限走。
+        // 之前 preset 默认 8000、调到 32000 仍撞 finish_reason=length（思考 token 也算进额度），
+        // 干脆不设上限；preset 里的「最大输出」值保留作展示，不参与请求。
+        const { max_tokens: _storyMaxTokens, ...storyRequestSettings } = generationSettings;
         throwIfAborted(generation.signal);
         const response = await generation.wait(fetch(`${apiConfig.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
             method: 'POST',
             signal: generation.signal,
             __sullyHandlesFailure: () => generation.signal.aborted,
             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiConfig.apiKey}` },
-            body: JSON.stringify({ model: apiConfig.model, messages: payload, stream: false, ...generationSettings }),
+            body: JSON.stringify({ model: apiConfig.model, messages: payload, stream: false, ...storyRequestSettings }),
             __sullyMeta: { appId: 'date', appName: '见面', ...theaterCharMeta, purpose },
         } as RequestInit));
         // describeEmptyStoryCompletion 自己认「达到输出上限」，并指向剧情自己的「最大输出」
@@ -713,12 +717,16 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
         const now = Date.now();
         // 发出去这一刻矫正顶部「剧情时间」卡片到真实当前时刻（方案 B）。
         setClockNow(now);
-        const centralId = await DB.saveMessage({ charId: threadId, role, type: 'text', content, timestamp: now, metadata: { source: 'story_theater', theaterId: entry.id, ...centralMetadata } });
+        // Personal fork：手动跳时模式下，把本层的虚拟时间写进 metadata，供记忆提炼按虚拟日期标注。
+        // 只有显式关掉「跟随现实时间」且设定了 storyManualTimeAt 时才带；真实时间模式不写。
+        const storyTimeAt = !realTime && entry.storyManualTimeAt && entry.storyManualTimeAt > 0
+            ? entry.storyManualTimeAt : undefined;
+        const centralId = await DB.saveMessage({ charId: threadId, role, type: 'text', content, timestamp: now, metadata: { source: 'story_theater', theaterId: entry.id, ...(storyTimeAt ? { theaterStoryTimeAt: storyTimeAt } : {}), ...centralMetadata } });
         if (!entry.writesToCharacterMemory) return centralId;
         const theaterMirrorIds: Record<string, number> = {};
         for (const actor of memoryActors) {
             theaterMirrorIds[actor.id] = await DB.saveMessage(createStoryTheaterMirrorMessage(
-                entry, actor.id, { id: centralId, role, content, timestamp: now },
+                entry, actor.id, { id: centralId, role, content, timestamp: now, metadata: storyTimeAt ? { theaterStoryTimeAt: storyTimeAt } : undefined },
             ));
         }
         await DB.updateMessageMetadata(centralId, previous => ({ ...previous, theaterMirrorIds }));

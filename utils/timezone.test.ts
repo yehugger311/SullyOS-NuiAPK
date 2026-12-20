@@ -39,10 +39,11 @@ describe('tzAwarenessNote', () => {
     it('无时区 → 空串', () => {
         expect(tzAwarenessNote(undefined)).toBe('');
     });
-    it('有时区 → 含时差提示与时区标签', () => {
+    it('有时区 → 含时差提示与 UTC 偏移（不含地名）', () => {
         const note = tzAwarenessNote('America/New_York');
-        expect(note).toContain('时区');
-        expect(note).toContain('纽约');
+        expect(note).toContain('时差');
+        expect(note).toContain('UTC-5/-4');
+        expect(note).not.toContain('纽约');
     });
 });
 

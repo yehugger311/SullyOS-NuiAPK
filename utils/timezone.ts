@@ -41,6 +41,30 @@ export const tzLabel = (tz: string): string =>
     COMMON_TIMEZONES.find(t => t.id === tz)?.label || tz;
 
 /**
+ * 时区 id → 只保留 UTC 偏移（不含地名），给「你身处某时区」这类提示用。
+ * 清单里带括号的 label 直接取括号内容（「伦敦 (UTC+0/+1)」→「UTC+0/+1」）；
+ * 不在清单里就用 Intl 按当下算一次偏移（UTC+8 / UTC-5）。
+ * Personal fork：角色时区只是时间参考，不应把"伦敦"当地名写进 prompt。
+ */
+export const tzOffsetLabel = (tz: string): string => {
+    const label = COMMON_TIMEZONES.find(t => t.id === tz)?.label;
+    const paren = label?.match(/\((UTC[^)]*)\)/);
+    if (paren) return paren[1];
+    try {
+        const parts = new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'longOffset' }).formatToParts(new Date());
+        const raw = parts.find(p => p.type === 'timeZoneName')?.value || '';
+        const match = raw.match(/GMT([+-]\d{1,2})(?::(\d{2}))?/);
+        if (match) {
+            const sign = match[1][0] === '-' ? '-' : '+';
+            const hour = String(parseInt(match[1].slice(1), 10));
+            const min = match[2] ? `:${match[2]}` : '';
+            return `UTC${sign}${hour}${min}`;
+        }
+    } catch { /* 非法时区退回 id */ }
+    return tz;
+};
+
+/**
  * 时区 id → 一个词的地名，给界面上空间紧张的地方用（如日程卡的时钟角标）。
  * 「纽约 / 多伦多 (UTC-5/-4)」→「纽约」；不在清单里就取 IANA id 的末段。
  */
@@ -108,9 +132,9 @@ export const wallClockToTimestamp = (wallClockText: string, tz?: string): number
 /** 注入聊天 prompt 的时差提示（异国恋核心）。tz 为空时返回空串。 */
 export const tzAwarenessNote = (tz?: string): string => {
     if (!tz) return '';
-    return `\n⏳ 注意：你身处「${tzLabel(tz)}」时区，上面的「当前时间」是你那边的本地时间。`
-        + `对方（用户）可能在不同的时区，你们之间存在时差——聊天时把这点考虑进去`
-        + `（比如你这边已是深夜要睡了，对方那边也许才下午）。\n`;
+    // Personal fork：时区只是时间参考，不当作角色的居住地/身份地名。
+    // 只提一句偏移（UTC+0/+1），不再写"伦敦/纽约"这类城市，也不强调"你身处某地"。
+    return `\n⏳ 时差提示：你的当地时间按 ${tzOffsetLabel(tz)} 计，与用户可能不在同一时区，聊天时留意时差。\n`;
 };
 
 /**
