@@ -185,7 +185,7 @@ export const EMOTION_PROMPT_RULES_SUMMARY = `内置情绪评估 prompt 包含以
 
 1. 上下文注入：主 API 的完整 system prompt + 完整对话历史
 2. 当前 Buff 状态：结构化 JSON
-3. 任务说明：评估情绪底色 + 感受对方情绪 + 写内心独白（innerState 50-150字）
+3. 任务说明：评估情绪底色 + 感受对方情绪（心声 innerState 已并入聊天主回复产出，不由本评估生成）
 4. 风格专属规则：意识系（不虚构物理活动）/ 生活系（独立个体不围着用户转）
 5. 情绪模式识别：镜像型（愤怒/委屈）→ 跟进情绪；锚定型（焦虑/恐惧）→ 事实+稳定；承接型（抑郁/疲惫）→ 陪伴不催
 6. 语气转折信号清单：降温信号（变短/标点变化/替代回复）+ 升温信号（重复担忧/灾难化）
@@ -193,7 +193,7 @@ export const EMOTION_PROMPT_RULES_SUMMARY = `内置情绪评估 prompt 包含以
 8. 关心边界：普通不完美选择不进说教模式；同一关心点整会话最多触达一次
 9. 找补机制：判越界看对方怎么接，不看角色说了什么
 10. Buff 生命周期：克制新增/主动淡化/融合异化/总量上限5/intensity随对话变化
-11. 输出格式：changed + buffs + injection + innerState 的 JSON
+11. 输出格式：changed + buffs + injection 的 JSON
 
 追加模式下，你的补充要求会拼在这些规则之后。`;
 

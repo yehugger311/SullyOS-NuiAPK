@@ -13,8 +13,9 @@ export function buildChatOutputStylePrompt(input: {
     htmlMode?: { enabled: boolean; customPrompt?: string };
     thinkingChain?: ThinkingChainSettings;
     sarEnvelopeActive?: boolean;
+    innerStateActive?: boolean;
 }) {
-    const { translationConfig, htmlMode, thinkingChain, sarEnvelopeActive } = input;
+    const { translationConfig, htmlMode, thinkingChain, sarEnvelopeActive, innerStateActive } = input;
     const char = { name: input.charName };
     const userProfile = { name: input.userName };
     let prompt = '';
@@ -62,6 +63,17 @@ export function buildChatOutputStylePrompt(input: {
         const userName = (userProfile?.name && userProfile.name.trim()) || '用户';
         const block = buildThinkingChainPrompt(char.name, userName, thinkingChain);
         if (block) prompt += `\n\n${block}`;
+    }
+
+    // ── 7. 心声（innerState）注入主回复 ─────────────────────────
+    // Personal fork: 心声不再由情绪评估那次独立调用生成，而是并进主聊天这一次。
+    // 只在情绪功能真正开启（homeEmotionEnabled）时要求模型吐；输出用现成的
+    // [[INNER_STATE:...]] 信封，客户端主回复解析时落地。不吐就留空，不沿用上一轮。
+    if (innerStateActive) {
+        prompt += `\n\n[心声 / INNER_STATE]
+说完这句回复后，用 [[INNER_STATE:...]] 写一段 50-150 字的内心独白——这是你说完刚才那句话之后脑子里真正在转的东西，不会显示给用户。跟着你此刻的真实心情写，可以飘、可以跳跃、可以自我纠正。
+放在整条回复的最末尾，标签外不要有任何文字。每一轮回复都必须带这一段；没有它这一轮就没有心声。示例：
+[[INNER_STATE:她今天好像有点累，我该不该多问一句……算了，先陪着吧。]]`;
     }
 
     return { prompt, bilingualActive, htmlActive, thinkingActive };

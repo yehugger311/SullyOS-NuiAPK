@@ -136,10 +136,10 @@ describe('parseEmotionEvalOutput — 格式劣化修复', () => {
 });
 
 describe('applyEmotionEvalRaw — 落库语义', () => {
-    it('changed=true 完整结果 → 保存 + 返回 innerState', async () => {
+    it('changed=true 完整结果 → 保存 buff；心声已迁移到主回复，评估不再返回 innerState', async () => {
         const char = makeChar();
         const inner = await applyEmotionEvalRaw(JSON.stringify(VALID), char);
-        expect(inner).toBe('她还没回消息……');
+        expect(inner).toBeNull(); // Personal fork: innerState 只由主聊天回复落地
         expect(saveCharacter).toHaveBeenCalledTimes(1);
         const saved = saveCharacter.mock.calls[0][0];
         expect(saved.activeBuffs[0].label).toBe('焦虑');
@@ -147,12 +147,12 @@ describe('applyEmotionEvalRaw — 落库语义', () => {
         expect(saved.buffInjection).toContain('当前情绪底色');
     });
 
-    it('changed=false → 不动 buff, 只返回 innerState', async () => {
+    it('changed=false → 不动 buff, 不返回 innerState', async () => {
         const inner = await applyEmotionEvalRaw(
             JSON.stringify({ changed: false, innerState: '平稳的独白' }),
             makeChar(),
         );
-        expect(inner).toBe('平稳的独白');
+        expect(inner).toBeNull();
         expect(saveCharacter).not.toHaveBeenCalled();
     });
 
@@ -161,14 +161,14 @@ describe('applyEmotionEvalRaw — 落库语义', () => {
             JSON.stringify({ changed: true, innerState: '只有独白' }),
             makeChar(),
         );
-        expect(inner).toBe('只有独白');
+        expect(inner).toBeNull();
         expect(saveCharacter).not.toHaveBeenCalled();
     });
 
     it('抢救场景: 只抠出 injection → 保留旧 buffs, 换新 injection', async () => {
         const raw = `{"changed": true, "buffs": [{"name": : broken!!], "injection": "### 新注入", "innerState": "独白"`;
         const inner = await applyEmotionEvalRaw(raw, makeChar());
-        expect(inner).toBe('独白');
+        expect(inner).toBeNull();
         expect(saveCharacter).toHaveBeenCalledTimes(1);
         const saved = saveCharacter.mock.calls[0][0];
         expect(saved.activeBuffs[0].id).toBe('buff_old'); // 旧 buff 保住

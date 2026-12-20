@@ -2711,12 +2711,11 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                 variant: 'warning',
             }))) return;
         }
-        // 与情绪/意识流强制同步：启用日程时自动启用情绪感知
-        const prevEmotion = char.emotionConfig;
-        const nextEmotion = { ...(prevEmotion || {}), enabled: true };
-        updateCharacter(char.id, { scheduleStyle: style, emotionConfig: nextEmotion });
+        // Personal fork: 日程与情绪完全独立——切换日程风格不再强制打开情绪感知。
+        // 情绪开关由用户在情绪面板自行控制；这里只改日程风格。
+        updateCharacter(char.id, { scheduleStyle: style });
         // Force regenerate with new style — use updated char object
-        const updatedChar = { ...char, scheduleStyle: style, emotionConfig: nextEmotion };
+        const updatedChar = { ...char, scheduleStyle: style };
         if (!isScheduleFeatureOn(updatedChar)) return;
         // 与手动重新生成同一条路：同样过闸门、同样打脏云端状态
         await generateDailySchedule(updatedChar, true);
@@ -2729,23 +2728,19 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
         if (!char) return;
         const nextEnabled = !isScheduleFeatureOn(char);
         const patch: any = { scheduleFeatureEnabled: nextEnabled };
-        if (nextEnabled) {
-            // 与 handleScheduleStyleChange 对齐：开日程 = 同步开情绪/意识流。
-            // 旧逻辑下，新角色的 emotionConfig 从未初始化（undefined），
-            // 仅切总开关而不点风格时，emotionConfig?.enabled 始终落 false，
-            // 副 API 闸门 (isScheduleFeatureOn && emotionConfig?.enabled) 永远过不去。
-            patch.emotionConfig = { ...(char.emotionConfig || {}), enabled: true };
-        } else {
+        if (!nextEnabled) {
             // 关闭时顺手把 buff 注入清空，避免上一轮残留继续注入
             patch.buffInjection = '';
             patch.activeBuffs = [];
         }
+        // Personal fork: 日程与情绪完全独立——开/关日程不再碰 emotionConfig。
+        // 情绪感知由用户在情绪面板单独开关；只开日程不会自动开情绪，反之亦然。
         updateCharacter(char.id, patch);
         if (!nextEnabled) {
-            addToast('日程与情绪已关闭', 'info');
+            addToast('日程已关闭', 'info');
             return;
         }
-        addToast('日程与情绪已开启', 'success');
+        addToast('日程已开启', 'success');
 
     };
 

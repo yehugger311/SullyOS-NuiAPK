@@ -23,7 +23,6 @@ const announceEmotionFailed = (charData: CharacterProfile, reason: string): void
 // innerState 是瞬时产物，这里在情绪评估落地的共用点顺手缓存一份，供别处（如查手机首页）读取，
 // 不额外动 CharacterProfile / DB schema。
 export {getLastInnerState, lastInnerStateKey} from './emotionState';
-import {lastInnerStateKey} from './emotionState';
 
 // 情绪评估结果「解析 + 落 buff」的共用实现.
 //
@@ -407,14 +406,10 @@ export async function applyEmotionEvalRaw(
             });
         }
 
-        const innerStateOut = (typeof result.innerState === 'string' && result.innerState.trim())
-            ? result.innerState.trim()
-            : null;
-
-        if (innerStateOut) {
-            try { localStorage.setItem(lastInnerStateKey(charData.id), innerStateOut); } catch { /* ignore */ }
-            if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('emotion-innerstate-updated', {detail: {charId: charData.id, innerState: innerStateOut}}));
-        }
+        // Personal fork: 心声（innerState）已改由主聊天回复的 [[INNER_STATE:...]] 落地，
+        // 情绪评估不再产出/落地心声。这里固定返回 null，避免评估里的残留 innerState
+        // 覆盖主回复那份（或把"没给就留空"的清空又写回来）。变量保留以兼容下方 return。
+        const innerStateOut: string | null = null;
 
         // Secrets are independent of changed/buffs; persist before the unchanged-emotion early return.
         try {

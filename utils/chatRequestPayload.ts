@@ -22,6 +22,7 @@ import { ContextBuilder } from './context';
 import { injectMemoryPalace } from './memoryPalace/pipeline';
 import { palaceRecallInputKey, renderSmartContextGuidance, type PreparedPalaceRecall } from './memoryPalace/smartContext';
 import { BILINGUAL_TAIL_REMINDER, buildChatOutputStylePrompt } from './chatOutputStylePrompt';
+import { homeEmotionEnabled } from './homeEmotion';
 import { buildMcdMiniAppContextBlock } from './mcdToolBridge';
 import type { McdMiniAppSnapshot } from './mcdToolBridge';
 import { buildLuckinMiniAppContextBlock, buildLuckinChatSystemBlock } from './luckinToolBridge';
@@ -470,6 +471,8 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
         charName: char.name,
         userName: userProfile?.name,
         ...(!input.appPrompt ? { translationConfig, htmlMode, thinkingChain, sarEnvelopeActive } : {}),
+        // Personal fork: 心声并进主聊天这一次 API；闸门与情绪功能生效条件一致。
+        innerStateActive: homeEmotionEnabled(char),
     });
     systemPrompt += outputStylePrompt;
 

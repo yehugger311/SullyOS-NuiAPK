@@ -1,5 +1,7 @@
 import {isJobTag} from './jobTags';
 import { withReplyCancellation, type ReplyRun } from './chatReplyCancellation';
+import { saveInnerState } from './emotionState';
+import { homeEmotionEnabled } from './homeEmotion';
 import { appendInstantTraceEntry } from './instantTraceLog';
 import { stripDisabledMonthlyRecall } from './monthlyRecall';
 import { dialogueMaxTokens } from './characterApi';
@@ -743,6 +745,17 @@ export async function applyAssistantPostProcessing(
         sarModuleSurface,
     } = ctx;
     const { baseUrl, headers, effectiveApi } = api;
+
+    // Personal fork: 心声（innerState）改从主回复的 [[INNER_STATE:...]] 信封落地，
+    // 跟主聊天这一次 API 走、不再依赖情绪评估那次独立调用。
+    // 只处理本地路径（skipSecondPassLLM=false）：云端 worker 已把信封剥掉、且用户要求不动云端，
+    // 云端/主动消息推送不得在这里清空本地心声。情绪功能关着时也不动，避免关情绪反被清空。
+    if (!skipSecondPassLLM && homeEmotionEnabled(char)) {
+        const innerMatch = rawAiContent.match(/\[\[INNER_STATE:\s*([\s\S]*?)\]\]/);
+        const innerText = innerMatch?.[1]?.trim() || '';
+        try { saveInnerState(char.id, innerText); } catch { /* 心声落地失败不影响正文 */ }
+    }
+
     // 拟人打字延迟：流式预览已实时展示过气泡时（instantRender）跳过，避免二次慢放
     const typingPause = (ms: number): Promise<void> => {
         const signal = ctx.skipTypingSignal;
