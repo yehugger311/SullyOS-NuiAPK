@@ -9,7 +9,8 @@ import { MemoryTimeText } from '../components/MemoryTimeText';
 import { relativeTimeEdit } from '../utils/memoryPalace/relativeTime';
 import { MemoryContentEditor } from '../components/MemoryContentEditor';
 import { DB } from '../utils/db';
-import { askLinkedArchiveDeletion, deleteNodeAndLinkedArchive } from '../utils/memoryPalace/linkedArchiveDeletion';
+import { askLinkedArchiveDeletion } from '../utils/memoryPalace/linkedArchiveDeletion';
+import { deleteMemoryNode } from '../utils/memoryPalace/deleteMemoryNode';
 import { markAmsgStateDirty } from '../utils/amsgStateSync';
 import { loadRangeMessagePage, formatRangeTimestamp } from '../utils/memoryPalace/rangeMessagePage';
 import { MainApiMemoryChoice, SkipVectorMemoryChoice } from '../components/MemoryGuideActions';
@@ -22,12 +23,13 @@ import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMe
 import { useOS } from '../context/OSContext';
 import { useBackGuard } from '../hooks/useBackGuard';
 import BackButton from '../components/os/BackButton';
+import MemoryMigrationChunks from '../components/MemoryMigrationChunks';
 import Switch from '../components/os/Switch';
 import {
     MemoryRoom, MemoryNode, ROOM_CONFIGS, ROOM_LABELS, getRoomLabel,
     MemoryNodeDB, AnticipationDB, MemoryLinkDB, EventBoxDB,
     migrateOldMemories, runCognitiveDigestion, AUTO_DIGEST_ROUNDS, getDigestRoundCount,
-    getAvailableMonths, getAvailableChunks,
+    getAvailableChunks,
     detectPersonalityStyle,
     manuallyBindMemories, removeMemoryFromBox, unbindAllLiveMemories,
     reviveArchivedMemory,
@@ -861,8 +863,7 @@ export default function MemoryPalaceApp() {
     }, [view, reloadVecStats]);
 
     // 月份选择（导入旧记忆）
-    const [availableMonths, setAvailableMonths] = useState<string[]>([]);
-    const [availableChunks, setAvailableChunks] = useState<{ key: string; count: number }[]>([]);
+    const availableChunks = useMemo(() => char?.memories?.length ? getAvailableChunks(char.memories) : [], [char?.memories]);
     const [selectedMonths, setSelectedMonths] = useState<Set<string>>(new Set());
 
     // 手动总结与向量化（保底机制）：圈选聊天区间 → 走一次总结，不碰水位线
@@ -1353,18 +1354,9 @@ export default function MemoryPalaceApp() {
         }
     };
 
-    // 加载可用月份和分块（旧记忆迁移用）
     useEffect(() => {
-        if (char?.memories && char.memories.length > 0) {
-            const months = getAvailableMonths(char.memories as any);
-            setAvailableMonths(months);
-            const chunks = getAvailableChunks(char.memories as any);
-            setAvailableChunks(chunks);
-        } else {
-            setAvailableMonths([]);
-            setAvailableChunks([]);
-        }
-    }, [char?.id, char?.memories?.length]);
+        setSelectedMonths(new Set());
+    }, [char?.id]);
 
     const openAllMemories = async () => {
         if (!char) return;
@@ -2458,7 +2450,7 @@ export default function MemoryPalaceApp() {
         }
     };
 
-    /** 彻底删除一条记忆（node + vector + links + EventBox 成员引用 + 远程同步） */
+    /** 彻底删除一条记忆：问清日度档案备份怎么处理后交给 deleteMemoryNode */
     const deleteMemory = async (nodeId: string) => {
         const node = await MemoryNodeDB.getById(nodeId);
         if (!node) return true;
@@ -2466,24 +2458,7 @@ export default function MemoryPalaceApp() {
         const hasBackup = character?.memories?.some(memory => memory.palaceMemoryId === nodeId);
         const choice = hasBackup ? await askLinkedArchiveDeletion() : undefined;
         if (choice === null) return false;
-        // 先从 EventBox 中移除（若属于某盒）
-        try { await removeMemoryFromBox(nodeId); } catch { /* ignore */ }
-        // 删关联
-        const links = await MemoryLinkDB.getByNodeId(nodeId);
-        for (const link of links) {
-            await MemoryLinkDB.delete(link.id);
-        }
-        // 删向量（本地）
-        const { MemoryVectorDB } = await import('../utils/memoryPalace');
-        await MemoryVectorDB.delete(nodeId);
-        // 删向量（远程同步）
-        if (remoteVectorConfig?.enabled && remoteVectorConfig.initialized) {
-            import('../utils/memoryPalace/supabaseVector').then(({ deleteVector }) =>
-                deleteVector(remoteVectorConfig, nodeId).catch(() => {})
-            );
-        }
-        // 删节点
-        await deleteNodeAndLinkedArchive(node, choice);
+        await deleteMemoryNode(nodeId, { archiveChoice: choice, remoteVectorConfig });
         return true;
     };
 
@@ -2801,7 +2776,6 @@ export default function MemoryPalaceApp() {
 
     const handleClearMigrated = async () => {
         if (!char) return;
-        trackEvent('清除已迁移的旧记忆');
         setDeleting(true);
         try {
             const allNodes = await MemoryNodeDB.getByCharId(char.id);
@@ -5109,57 +5083,9 @@ export default function MemoryPalaceApp() {
                         </div>
                     </div>
 
-                    {/* 分块选择器（每月拆上旬/中旬/下旬） */}
                     {availableChunks.length > 0 && (
-                        <div style={{ marginBottom: 12 }}>
-                            <div style={{ fontSize: 11, fontWeight: 600, color: '#92400e', marginBottom: 6 }}>
-                                选择分块（不选 = 全部）· 每月拆为上旬/中旬/下旬，可单独选择避免重跑
-                            </div>
-                            {availableMonths.map(month => {
-                                const monthChunks = availableChunks.filter(c => c.key.startsWith(month));
-                                if (monthChunks.length === 0) return null;
-                                return (
-                                    <div key={month} style={{ marginBottom: 6 }}>
-                                        <div style={{ fontSize: 10, color: '#78716c', marginBottom: 3, fontWeight: 600 }}>{month}</div>
-                                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                                            {monthChunks.map(chunk => (
-                                                <button
-                                                    key={chunk.key}
-                                                    onClick={() => {
-                                                        setSelectedMonths(prev => {
-                                                            const next = new Set(prev);
-                                                            if (next.has(chunk.key)) next.delete(chunk.key);
-                                                            else next.add(chunk.key);
-                                                            return next;
-                                                        });
-                                                    }}
-                                                    style={{
-                                                        padding: '3px 8px', borderRadius: 6, fontSize: 10, fontWeight: 600,
-                                                        border: selectedMonths.has(chunk.key) ? '2px solid #f59e0b' : '1px solid #d4d4d4',
-                                                        background: selectedMonths.has(chunk.key) ? '#fef3c7' : 'white',
-                                                        color: selectedMonths.has(chunk.key) ? '#92400e' : '#6b7280',
-                                                        cursor: 'pointer',
-                                                    }}
-                                                >
-                                                    {chunk.key.replace(month + ' ', '')} ({chunk.count}条)
-                                                </button>
-                                            ))}
-                                        </div>
-                                    </div>
-                                );
-                            })}
-                            {selectedMonths.size > 0 && (
-                                <div style={{ fontSize: 10, color: '#92400e', marginTop: 4 }}>
-                                    已选 {selectedMonths.size} 个分块
-                                    <span
-                                        onClick={() => setSelectedMonths(new Set())}
-                                        style={{ marginLeft: 8, color: '#dc2626', cursor: 'pointer', textDecoration: 'underline' }}
-                                    >
-                                        清除选择
-                                    </span>
-                                </div>
-                            )}
-                        </div>
+                        <MemoryMigrationChunks key={char!.id} chunks={availableChunks} selected={selectedMonths}
+                            onChange={setSelectedMonths} disabled={migrating} />
                     )}
 
                     {migrationProgress && (

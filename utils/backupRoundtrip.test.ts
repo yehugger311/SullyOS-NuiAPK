@@ -220,7 +220,8 @@ describe('v2 真实链路：分片 → 组装 → importFullData', () => {
     });
     it('群聊原消息日期随话题盒和已送达的私聊卡恢复', async () => {
         const box = { id: 'topic', groupId: 'g', sourceDateRange: '2025-12-31 至 2026-01-01', title: '跨年夜', summary: '一起守岁。' };
-        await seedStore('groups', [{ id: 'g', name: '朋友群', members: ['a'], topicBoxes: [box], psycheEnabled: true, translationEnabled: true, voiceEnabled: true }]);
+        const npcs = [{ id: 'npc_a', name: '阿杰', persona: '夜猫子', createdAt: 1, avatar: 'blobref:b_npc_avatar' }, { id: 'npc_b', name: '老王', persona: '', createdAt: 1, removedAt: 2 }];
+        await seedStore('groups', [{ id: 'g', name: '朋友群', members: ['a'], topicBoxes: [box], psycheEnabled: true, translationEnabled: true, voiceEnabled: true, npcs }]);
         await seedStore('messages', [{ id: 901, charId: 'a', type: 'group_topic_card', role: 'system', content: box.summary, metadata: { groupTopicBox: box } }]);
         const zip = new FakeZip();
         const manifest = await writeV2Backup(zip, await DB.exportFullData() as any);
@@ -228,7 +229,7 @@ describe('v2 真实链路：分片 → 组装 → importFullData', () => {
         await seedStore('messages', []);
         await DB.importFullData(await assembleV2Backup(zip, manifest) as any);
         expect((await DB.getGroups())[0].topicBoxes).toEqual([box]);
-        expect((await DB.getGroups())[0]).toMatchObject({ psycheEnabled: true, translationEnabled: true, voiceEnabled: true });
+        expect((await DB.getGroups())[0]).toMatchObject({ psycheEnabled: true, translationEnabled: true, voiceEnabled: true, npcs });
         expect((await DB.getMessageById(901))?.metadata?.groupTopicBox).toEqual(box);
         await seedStore('groups', []);
     });
@@ -402,6 +403,8 @@ describe('v2 真实链路：分片 → 组装 → importFullData', () => {
             workerUrl: 'https://amsg.example.workers.dev',
             serverToken: 'token-abc',
             masterKey: 'master-key-xyz',
+            initializedAt: 1700000000000,
+            anthropicMessagesWorkerUrl: 'https://amsg.example.workers.dev',
             instantChatEnabled: true,
         });
 
@@ -412,6 +415,8 @@ describe('v2 真实链路：分片 → 组装 → importFullData', () => {
         expect(config?.serverToken).toBeUndefined();
         expect(config?.masterKey).toBeUndefined();
         expect(config?.userId).toBeUndefined();
+        expect(config).not.toHaveProperty('initializedAt');
+        expect(config).not.toHaveProperty('anthropicMessagesWorkerUrl');
         // 开关这类无害的偏好照旧跟着走
         expect(config?.instantChatEnabled).toBe(true);
     });
@@ -422,6 +427,8 @@ describe('v2 真实链路：分片 → 组装 → importFullData', () => {
             userId: 'u-mine',
             workerUrl: 'https://mine.example.workers.dev',
             masterKey: 'my-key',
+            initializedAt: 123,
+            instantChatSupported: true,
         });
 
         await DB.importFullData({
@@ -430,6 +437,8 @@ describe('v2 真实链路：分片 → 组装 → importFullData', () => {
                 workerUrl: 'https://theirs.example.workers.dev',
                 serverToken: 'their-token',
                 masterKey: 'their-key',
+                initializedAt: 456,
+                instantChatSupported: false,
                 instantChatEnabled: false,
             },
         } as any);
@@ -438,8 +447,47 @@ describe('v2 真实链路：分片 → 组装 → importFullData', () => {
         expect(after.workerUrl).toBe('https://mine.example.workers.dev');
         expect(after.masterKey).toBe('my-key');
         expect(after.userId).toBe('u-mine');
+        expect(after.initializedAt).toBe(123);
+        expect(after.instantChatSupported).toBe(true);
         // 非连接类的偏好照常还原
         expect(after.instantChatEnabled).toBe(false);
+    });
+
+    it('无地址的旧包不能用残留的连接时间把本机标为已连接', async () => {
+        await ActiveMsgStore.saveGlobalConfig({ workerUrl: 'https://local.test', userId: 'local', initializedAt: undefined });
+        await DB.importFullData({ amsg2GlobalConfig: { initializedAt: 456, instantChatEnabled: false } } as any,
+            { allowBackendConnection: true });
+        const after = await ActiveMsgStore.getGlobalConfig();
+        expect(after.initializedAt).toBeUndefined();
+        expect(after.workerUrl).toBe('https://local.test');
+        expect(after.instantChatEnabled).toBe(false);
+    });
+
+    it('接回旧后台时不混用本机密钥、中转、推送和验证记录', async () => {
+        await ActiveMsgStore.saveGlobalConfig({
+            workerUrl: 'https://local.test', userId: 'local', initializedAt: 123, enabled: false,
+            serverToken: 'local-token', masterKey: 'local-key', useRelay: true, relayToken: 'local-relay',
+            pushMode: 'third-party', thirdPartyPush: { provider: 'bark', token: 'local-push' },
+            llmCredentialsSupported: true, clientStateDeleteSupported: true,
+        });
+        await DB.importFullData({ amsg2GlobalConfig: { workerUrl: 'https://original.test', userId: 'original' } } as any,
+            { allowBackendConnection: true });
+        const after = await ActiveMsgStore.getGlobalConfig();
+        expect(after).toMatchObject({ workerUrl: 'https://original.test', userId: 'original', enabled: true });
+        for (const key of ['serverToken', 'masterKey', 'useRelay', 'relayToken', 'pushMode', 'thirdPartyPush',
+            'initializedAt', 'llmCredentialsSupported', 'clientStateDeleteSupported'] as const) {
+            expect(after[key], key).toBeUndefined();
+        }
+    });
+
+    it('缺少原用户身份的旧包不能继承本机身份或连接成功时间', async () => {
+        await ActiveMsgStore.saveGlobalConfig({ userId: 'local', initializedAt: 123 });
+        await DB.importFullData({ amsg2GlobalConfig: {
+            workerUrl: 'https://original.test', serverToken: 'original-token', initializedAt: 456, enabled: false,
+        } } as any, { allowBackendConnection: true });
+        const after = await ActiveMsgStore.getGlobalConfig();
+        expect(after).toMatchObject({ userId: '', serverToken: 'original-token', enabled: false });
+        expect(after.initializedAt).toBeUndefined();
     });
 
     it('没配过 Worker 的用户：备份里干脆不出现这一项', async () => {
