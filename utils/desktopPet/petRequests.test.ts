@@ -81,6 +81,9 @@ it('借眼属于本人，页面文字不用于向量检索，权限失效后不�
     expect(context.appPrompt.scene).toContain('用户没有主动叫你');
     expect(context.appPrompt.messages[0].content).toContain('可见歌单');
     expect(context.recallQueryHint).not.toContain('可见歌单');
+    // Android 端靠非流式 + 显式 base 走 CapacitorHttp 原生通道，避免桌宠悬浮时后台被节流掐断。
+    expect(JSON.parse(String(model.mock.calls[0][1]?.body)).stream).toBe(false);
+    expect(model.mock.calls[0][1]).toMatchObject({__sullySettingsModelBase:'https://fixture.invalid/v1'});
     await expect(comment(char,user,api,[],{text:'另一页'},()=>false,signal,undefined,true)).rejects.toThrow('变化');
     expect(model).toHaveBeenCalledTimes(1);
 });

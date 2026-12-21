@@ -122,11 +122,17 @@ export async function comment(lead:CharacterProfile,user:UserProfile,api:APIConf
         '我们最近聊过的事、各自的兴趣和相处习惯',{automatic,cachedVision:api.visionApi?.enabled===true});
     if(image)messages.push({role:'user',content:[{type:'image_url',image_url:{url:image}}]});
     if(!valid())throw Error('页面已变化');
-    const data=await safeFetchJson(config.baseUrl.replace(/\/+$/,'')+'/chat/completions',{
+    // 桌面桌宠一句话短评：强制非流式 + 显式绑定本请求的 API base，让 Android 端走
+    // CapacitorHttp 原生通道（useAndroidModelHttp 只接非流式且 resource===base+'/chat/completions'）。
+    // 原生 HTTP 不受 WebView 切后台的网络节流，桌宠悬浮时主界面退后台也不会被掐断。
+    // 短评就一句话，不需要逐字流式，等整段返回可接受。
+    const petApiBase=config.baseUrl.replace(/\/+$/,'');
+    const data=await safeFetchJson(petApiBase+'/chat/completions',{
         method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+config.apiKey},signal,
+        __sullySettingsModelBase:petApiBase,
         // 上限写死、用户调不了；不低于 MIN_FIXED_OUTPUT_TOKENS，给带思考的模型留余地，短评长短靠提示词约束
         __sullyFixedOutputLimit:true,
-        body:JSON.stringify({model:config.model,messages,stream:!!config.stream,max_tokens:MIN_FIXED_OUTPUT_TOKENS}),
+        body:JSON.stringify({model:config.model,messages,stream:false,max_tokens:MIN_FIXED_OUTPUT_TOKENS}),
     },0,60000,meta);
     const lines=parseLines(readAssistantMessage(data?.choices?.[0]?.message).content,[lead]).slice(0,1);
     if(!lines.length)throw Error('没有收到角色的短评');
