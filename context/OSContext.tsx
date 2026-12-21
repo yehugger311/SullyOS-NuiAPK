@@ -2192,6 +2192,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           const errEvent = event as ErrorEvent;
           const rawMsg = formatUnknownError(errEvent.error ?? errEvent.message, '');
           if (!rawMsg || /ResizeObserver loop/i.test(rawMsg)) return;
+          if (isBenignApplicationConsoleMessage(rawMsg)) return; // Capacitor 插件时序伪错误，同上
           const safeRawMsg = redactRelayTokensInText(rawMsg);
           const safeFilename = errEvent.filename ? sanitizeUrlForLog(errEvent.filename) : '';
           const stacks = typeof (errEvent.error as Error | undefined)?.stack === 'string'
@@ -2218,6 +2219,9 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           if (reasonName === 'AbortError' || isHomeAssetDisposal(reason, undefined, '')) return;
           const rawMsg = formatUnknownError(reason, '');
           if (!rawMsg || /^aborted$/i.test(rawMsg)) return;
+          // Personal fork: Capacitor 插件启动时序的 "not implemented on android" 是伪错误，
+          // 不记进 systemLogs（否则每次开 App 都弹红色报错误导用户）。开发者日志仍保留。
+          if (isBenignApplicationConsoleMessage(rawMsg)) return;
           const safeRawMsg = redactRelayTokensInText(rawMsg);
           const stacks = typeof (reason as Error | undefined)?.stack === 'string' ? (reason as Error).stack : undefined;
           const ambient = getApiCallAmbientContext();
