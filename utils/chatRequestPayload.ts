@@ -22,7 +22,6 @@ import { ContextBuilder } from './context';
 import { injectMemoryPalace } from './memoryPalace/pipeline';
 import { palaceRecallInputKey, renderSmartContextGuidance, type PreparedPalaceRecall } from './memoryPalace/smartContext';
 import { BILINGUAL_TAIL_REMINDER, buildChatOutputStylePrompt } from './chatOutputStylePrompt';
-import { homeEmotionEnabled } from './homeEmotion';
 import { buildMcdMiniAppContextBlock } from './mcdToolBridge';
 import type { McdMiniAppSnapshot } from './mcdToolBridge';
 import { buildLuckinMiniAppContextBlock, buildLuckinChatSystemBlock } from './luckinToolBridge';
@@ -471,8 +470,9 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
         charName: char.name,
         userName: userProfile?.name,
         ...(!input.appPrompt ? { translationConfig, htmlMode, thinkingChain, sarEnvelopeActive } : {}),
-        // Personal fork: 心声并进主聊天这一次 API；闸门与情绪功能生效条件一致。
-        innerStateActive: homeEmotionEnabled(char),
+        // Personal fork: 心声并进主聊天这一次 API；完全无条件——只要主聊天就吐心声，
+        // 不受日程/情绪开关影响（用户 2026-12-21 明确要「每次都有」）。
+        innerStateActive: true,
     });
     systemPrompt += outputStylePrompt;
 

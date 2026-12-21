@@ -20,7 +20,7 @@ import { publishReplyDisplay, stopReplyRuns } from '../utils/chatReplyCancellati
 import { stopInstantChat } from '../utils/amsgInstantChat';
 import {resolvePsycheAppearance} from '../utils/psycheAppearance';
 import { readThinkingTranslation, translateThinkingMessage } from '../utils/thinkingTranslation';
-import { isRunnableLlmApi, resolveAuxiliaryApi, resolveGlobalMainApi } from '../utils/apiSlots';
+import { isRunnableLlmApi, resolveAuxiliaryApi } from '../utils/apiSlots';
 import { resolveDialogueApi } from '../utils/characterApi';
 import { startsNewTimeSegment } from '../utils/chatMessageGrouping';
 import ChatMessageRows from '../components/chat/ChatMessageRows';
@@ -268,6 +268,8 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
     const [memoryRepairOpen, setMemoryRepairOpen] = useState(false);
     const [profileCharacterId, setProfileCharacterId] = useState<string | null>(null);
     const [profileTabOnOpen, setProfileTabOnOpen] = useState<'当前' | '日程'>('当前');
+    // Personal fork: 点头像进名片时，记住这条消息的心声（一次回复一个心声）。头像之外入口打开则为空。
+    const [profileInnerState, setProfileInnerState] = useState<{ text: string; known: boolean } | null>(null);
     const [favoritesOpen, setFavoritesOpen] = useState(false);
     
     // Emoji State
@@ -480,11 +482,19 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
 
     useEffect(()=>{if(trial && (!liveTrial || modalType!=='chrome-css'))setTrial(null);},[trial,liveTrial,modalType]);
     const profileOpen = !!char && (profileCharacterId === char.id || !!liveTrial?.showProfile);
-    const openCharacterProfile = useCallback(() => {
+    const openCharacterProfile = useCallback((msg?: import('../types').Message) => {
         if (!char?.id) return;
         trackEvent('打开聊天角色名片');
         setShowPanel('none');
         setProfileTabOnOpen('当前');
+        // 点头像（带 msg）→ 用这条消息自己的心声；旧消息没存过则标记 unknown，名片显示「当时未记录心声」。
+        // 其它入口（顶部头像/手势，不带 msg）→ null，名片退回读全局最新心声，行为不变。
+        if (msg) {
+            const raw = msg?.metadata?.innerState;
+            setProfileInnerState(typeof raw === 'string' ? { text: raw, known: true } : { text: '', known: false });
+        } else {
+            setProfileInnerState(null);
+        }
         setProfileCharacterId(char.id);
     }, [char?.id]);
     useEffect(() => { setProfileCharacterId(null); }, [char?.id, activeApp]);
@@ -520,7 +530,9 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
         };
     }, [messages]);
     const scheduleEnabled = isScheduleFeatureOn(char);
-    const scheduleApi = useMemo(() => resolveGlobalMainApi(apiConfig, apiPresets), [apiConfig, apiPresets]);
+    // Personal fork: 日程生成 / 意识流刷新走「情绪副 API」，未配置时由 resolveAuxiliaryApi 回退主 API。
+    // 与情绪评估共用同一个副 API 端点，但日程本身不触发情绪评估。
+    const scheduleApi = useMemo(() => resolveAuxiliaryApi(apiConfig.emotionApi, apiConfig, apiPresets), [apiConfig.emotionApi, apiConfig, apiPresets]);
     const { day:charDateKey, current:todaySchedule } = useTodaySchedule(char,
         activeApp === AppID.Chat || !!homePhone, !scheduleEnabled, profileOpen || modalType === 'schedule');
     const scheduleData = todaySchedule?.schedule ?? null;
@@ -2744,6 +2756,21 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
 
     };
 
+    // Personal fork: 情绪感知独立开关——只改 emotionConfig.enabled，不碰日程。
+    // 关掉时清空 buff 注入，避免残留继续污染下一轮 prompt；情绪评估的触发条件仍按上游
+    // isScheduleFeatureOn && emotionConfig.enabled，所以关掉后一定不评估。
+    const handleToggleEmotion = () => {
+        if (!char) return;
+        const nextEnabled = !char.emotionConfig?.enabled;
+        const patch: any = { emotionConfig: { ...char.emotionConfig, enabled: nextEnabled } };
+        if (!nextEnabled) {
+            patch.buffInjection = '';
+            patch.activeBuffs = [];
+        }
+        updateCharacter(char.id, patch);
+        addToast(nextEnabled ? '情绪感知已开启' : '情绪感知已关闭', nextEnabled ? 'success' : 'info');
+    };
+
     // --- Modal Handlers ---
 
     /**
@@ -4617,7 +4644,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                 {/* instantChatPending：这一轮在云端跑，本机可以关页面，指示灯靠落盘记录活着。 */}
                 {(isTyping || instantChatPending || recallStatus || searchStatus || diaryStatus) && !selectionMode && (
                     <div className="flex items-end gap-3 px-3 mb-6 animate-fade-in">
-                        <button type="button" onClick={openCharacterProfile} aria-label={`查看${char.name}的角色名片`} className="shrink-0"><TokenImg value={char.avatar} className={chatPendingAvatarClass} /></button>
+                        <button type="button" onClick={() => openCharacterProfile()} aria-label={`查看${char.name}的角色名片`} className="shrink-0"><TokenImg value={char.avatar} className={chatPendingAvatarClass} /></button>
                         <div className="bg-white px-4 py-3 rounded-2xl shadow-sm">
                             {checkingReceipt ? (
                                 <button type="button" className="rounded-lg px-1.5 py-1 text-xs text-slate-600 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-primary active:bg-slate-100"
@@ -5067,6 +5094,8 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                 onPlayTheater={handlePlayTheater}
                 isScheduleFeatureEnabled={isScheduleFeatureOn(char)}
                 onToggleScheduleFeature={handleToggleScheduleFeature}
+                isEmotionEnabled={!!char.emotionConfig?.enabled}
+                onToggleEmotion={handleToggleEmotion}
                 isMemoryPalaceEnabled={!!char.memoryPalaceEnabled}
                 isVectorizing={isVectorizing}
                 vectorizePendingCount={vectorizePendingCount}
@@ -5431,6 +5460,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
             {profileOpen && theaterSlotIdx === null && <ChatCharacterProfile key={`profile:${char.id}`} character={char} customCss={(char.chatProfileAppearance ?? osTheme.chatProfileAppearance)?.customCss}
                 initialTab={profileTabOnOpen}
                 schedule={scheduleData?.charId === char.id && scheduleData.date === charDateKey ? scheduleData : null}
+                innerStateOverride={profileInnerState ?? undefined}
                 onClose={() => setProfileCharacterId(null)}
                 onSchedule={() => { setProfileCharacterId(null); setModalType('schedule'); }}
                 onPlayTheater={index => { setProfileTabOnOpen('日程'); handlePlayTheater(index); }}

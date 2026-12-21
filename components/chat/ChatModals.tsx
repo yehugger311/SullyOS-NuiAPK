@@ -170,6 +170,9 @@ interface ChatModalsProps {
     // Schedule master toggle
     isScheduleFeatureEnabled?: boolean;
     onToggleScheduleFeature?: () => void;
+    // Personal fork: 情绪评估独立开关（与日程开关完全分开）
+    isEmotionEnabled?: boolean;
+    onToggleEmotion?: () => void;
     // Memory Palace force vectorize
     isMemoryPalaceEnabled?: boolean;
     isVectorizing?: boolean;
@@ -323,6 +326,7 @@ const ChatModals: React.FC<ChatModalsProps> = ({
     scheduleData, scheduleEmptyLabel, isScheduleGenerating, onScheduleEdit, onScheduleDelete, onScheduleReroll, onScheduleCoverChange,
     onScheduleStyleChange, onPlayTheater,
     isScheduleFeatureEnabled, onToggleScheduleFeature,
+    isEmotionEnabled, onToggleEmotion,
     isMemoryPalaceEnabled, isVectorizing, vectorizePendingCount, vectorizeProgress,
     retainRecentForVectorize, setRetainRecentForVectorize, vectorizeResult, onForceVectorize,
     apiPresets, onAddApiPreset, onSaveEmotion, onClearBuffs, onUpdateCharacter, onScheduleConfigChange,
@@ -1210,11 +1214,13 @@ const ChatModals: React.FC<ChatModalsProps> = ({
 
             {/* Schedule Modal */}
             <Modal
-                isOpen={modalType === 'schedule'} title={`${activeCharacter?.name || '角色'}的日程与情绪`} onClose={() => setModalType('none')}
+                isOpen={modalType === 'schedule'} title={`${activeCharacter?.name || '角色'}的日程设置`} onClose={() => setModalType('none')}
             >
                 <div className="max-h-[70vh] overflow-y-auto no-scrollbar -mx-2 px-2 [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-primary [&_button:disabled]:opacity-50">
-                    {onToggleScheduleFeature && <div className="mb-4 rounded-2xl bg-slate-50 border border-slate-200 p-3">
-                        <SettingSwitchRow label="日程与情绪" checked={isScheduleFeatureEnabled} onToggle={onToggleScheduleFeature} />
+                    {/* Personal fork: 日程 / 情绪 拆成两个完全独立的开关，可只开日程不跑情绪评估 */}
+                    {(onToggleScheduleFeature || onToggleEmotion) && <div className="mb-4 rounded-2xl bg-slate-50 border border-slate-200 p-3 space-y-1">
+                        {onToggleScheduleFeature && <SettingSwitchRow label="日程" checked={isScheduleFeatureEnabled} onToggle={onToggleScheduleFeature} />}
+                        {onToggleEmotion && <SettingSwitchRow label="情绪感知" checked={isEmotionEnabled} onToggle={onToggleEmotion} />}
                     </div>}
 
                     {scheduleData?.voyage ? (

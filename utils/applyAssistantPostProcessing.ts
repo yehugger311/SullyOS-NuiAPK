@@ -1,7 +1,6 @@
 import {isJobTag} from './jobTags';
 import { withReplyCancellation, type ReplyRun } from './chatReplyCancellation';
 import { saveInnerState } from './emotionState';
-import { homeEmotionEnabled } from './homeEmotion';
 import { appendInstantTraceEntry } from './instantTraceLog';
 import { stripDisabledMonthlyRecall } from './monthlyRecall';
 import { dialogueMaxTokens } from './characterApi';
@@ -748,11 +747,14 @@ export async function applyAssistantPostProcessing(
 
     // Personal fork: 心声（innerState）改从主回复的 [[INNER_STATE:...]] 信封落地，
     // 跟主聊天这一次 API 走、不再依赖情绪评估那次独立调用。
-    // 只处理本地路径（skipSecondPassLLM=false）：云端 worker 已把信封剥掉、且用户要求不动云端，
-    // 云端/主动消息推送不得在这里清空本地心声。情绪功能关着时也不动，避免关情绪反被清空。
-    if (!skipSecondPassLLM && homeEmotionEnabled(char)) {
+    // 完全无条件落地（用户 2026-12-21 要「每次都有」）：不再看日程/情绪开关。
+    // innerStateThisTurn 记下这一轮的心声，让本轮落库的所有 assistant 气泡都带上同一份
+    // （一次回复 = 一个心声，拆成几条消息点头像看到的都一样）。没吐就清空、不沿用上一轮。
+    let innerStateThisTurn: string | undefined;
+    if (!skipSecondPassLLM) {
         const innerMatch = rawAiContent.match(/\[\[INNER_STATE:\s*([\s\S]*?)\]\]/);
         const innerText = innerMatch?.[1]?.trim() || '';
+        innerStateThisTurn = innerText;
         try { saveInnerState(char.id, innerText); } catch { /* 心声落地失败不影响正文 */ }
     }
 
@@ -778,6 +780,11 @@ export async function applyAssistantPostProcessing(
     let homeTexts: {id: number; content: string}[] | undefined;
     const supplyMessages: number[] = [];
     const persistMessage: typeof DB.saveMessage = async (msg) => {
+        // Personal fork: 本轮心声挂到每条 assistant 气泡的 metadata，点头像进名片时读这条自己的。
+        // 一次回复 = 一个心声，所以拆成几条消息都带同一份；没有心声（未吐/云端路径）就不写这个字段。
+        if (msg.role === 'assistant' && innerStateThisTurn !== undefined) {
+            msg = { ...msg, metadata: { ...(msg.metadata || {}), innerState: innerStateThisTurn } } as typeof msg;
+        }
         const id = await (ctx.replyRun?.saveMessage ?? DB.saveMessage)(messageTimestamp != null ? { ...msg, timestamp: messageTimestamp } : msg);
         if (msg.role === 'assistant' && msg.type === 'text') {
             roundLastTextId = id;

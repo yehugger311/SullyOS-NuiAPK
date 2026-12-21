@@ -201,19 +201,35 @@ const Launcher: React.FC<{ staticPreview?: boolean }> = ({ staticPreview = false
   useEffect(() => {
       if (staticPreview || !isDataLoaded || dailyCheckRanRef.current || !apiConfig.apiKey || !userProfile) return;
       dailyCheckRanRef.current = true;
-      import('../utils/taskSettlement').then(({runDailyCheck}) => runDailyCheck(characters,userProfile,apiConfig)).then(async results => {
-          if (results.length) {
-              const totalCoins = results.reduce((s, r) => s + r.coinDelta, 0);
-              const archived = results.filter(r => r.archived).length;
-              let msg = `已结算 ${results.length} 份契约`;
-              if (totalCoins !== 0) msg += `，流通币 ${totalCoins > 0 ? '+' : ''}${totalCoins}`;
-              if (archived > 0) msg += `，归档 ${archived} 份`;
-              addToast(msg, totalCoins >= 0 ? 'success' : 'error');
+      // Personal fork: 拆开结算与提醒两步，各自 catch + 打印真实错误。
+      // 之前一个 catch 包住两步，本地通知插件在 Android 上 UNIMPLEMENTED 抛错时也会弹
+      // 「契约结算失败」，误导用户以为契约出问题。
+      import('../utils/taskSettlement').then(async ({runDailyCheck}) => {
+          try {
+              const results = await runDailyCheck(characters,userProfile,apiConfig);
+              if (results.length) {
+                  const totalCoins = results.reduce((s, r) => s + r.coinDelta, 0);
+                  const archived = results.filter(r => r.archived).length;
+                  let msg = `已结算 ${results.length} 份契约`;
+                  if (totalCoins !== 0) msg += `，流通币 ${totalCoins > 0 ? '+' : ''}${totalCoins}`;
+                  if (archived > 0) msg += `，归档 ${archived} 份`;
+                  addToast(msg, totalCoins >= 0 ? 'success' : 'error');
+              }
+          } catch (e) {
+              console.error('[Launcher] 时光契约结算失败:', e);
+              addToast('契约结算失败，请核对时光契约', 'error');
           }
-          // 跨日结算跑完后重排本地通知（取消旧的、按今天的任务状态重新排今天的提醒）
-          const {syncTaskReminders} = await import('../utils/taskReminderScheduler');
-          await syncTaskReminders();
-      }).catch(() => addToast('契约结算或提醒更新失败，请核对时光契约', 'error'));
+          // 跨日结算跑完后重排本地通知（取消旧的、按今天的任务状态重新排今天的提醒）。
+          // 本地通知插件在部分 Android 包里 UNIMPLEMENTED，失败只记日志，弹窗会误导。
+          try {
+              const {syncTaskReminders} = await import('../utils/taskReminderScheduler');
+              await syncTaskReminders();
+          } catch (e) {
+              console.warn('[Launcher] 任务提醒更新失败（不影响契约结算）:', e);
+          }
+      }).catch(e => {
+          console.error('[Launcher] 契约结算模块加载失败:', e);
+      });
   }, [staticPreview, isDataLoaded, apiConfig, userProfile, characters, addToast]);
 
   // 钱包固定收支结算：工资进账、房租/月供/贷款扣款（不依赖 LLM，独立于契约结算的闸门）。

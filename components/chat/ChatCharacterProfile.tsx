@@ -27,37 +27,42 @@ function ProfileBackHandler({back}: {back: () => void}) {
     return null;
 }
 
-function ProfileEmotion({ character, fallback, preview }: { character: CharacterProfile; fallback?: string; preview?: boolean }) {
+function ProfileEmotion({ character, fallback, preview, override }: { character: CharacterProfile; fallback?: string; preview?: boolean; override?: { text: string; known: boolean } }) {
     const [thought, setThought] = useState<string | null>(() => preview || !hasSavedInnerState(character.id) ? null : getLastInnerState(character.id));
     const [editing, setEditing] = useState(false), [draft, setDraft] = useState(''), [error, setError] = useState('');
+    // Personal fork: 点头像带消息心声时，显示那条自己的（旧消息没存过就显示提示），不监听全局最新、不编辑。
+    const readOnlyHistory = !!override;
+    const displayThought = override ? (override.known ? override.text : '当时未记录心声') : (thought ?? fallback ?? '');
+    const showThought = override ? true : (thought !== null || !!fallback);
     const { requestConfirm, confirmDialog } = useConfirmDialog({ portal: true });
     const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const pressStart = useRef({ x: 0, y: 0 });
     const clearPress = () => { if (timer.current) clearTimeout(timer.current); timer.current = null; };
     useEffect(() => clearPress, []);
-    const currentThought = thought ?? fallback ?? '';
-    const edit = () => { if (preview) return; setDraft(currentThought); setError(''); setEditing(true); };
+    const currentThought = displayThought;
+    const edit = () => { if (preview || readOnlyHistory) return; setDraft(currentThought); setError(''); setEditing(true); };
     const save = (value: string) => { try { saveInnerState(character.id, value); setThought(value.trim()); setEditing(false); trackEvent(value.trim() ? '编辑角色心声' : '删除角色心声'); } catch { setError('保存失败，请检查本机存储后重试'); } };
     useLocalBackHandler(() => { setEditing(false); return true; }, 70, editing);
     useEffect(() => {
+        if (readOnlyHistory) return; // 历史心声只读：别让新回复的心声事件把它覆盖掉
         const receive = (event: Event) => {
             const detail = (event as CustomEvent).detail;
             if (detail?.charId === character.id && typeof detail.innerState === 'string') setThought(detail.innerState);
         };
         window.addEventListener('emotion-innerstate-updated', receive);
         return () => window.removeEventListener('emotion-innerstate-updated', receive);
-    }, [character.id]);
+    }, [character.id, readOnlyHistory]);
     return <>
         {confirmDialog}
-        {(currentThought || thought !== null) && <section className="chat-profile-thought" aria-label="心声" onContextMenu={e => { if (!preview && !editing) { e.preventDefault(); edit(); } }}
-            onPointerDown={e => { if (!preview && !editing && e.button === 0) { clearPress(); pressStart.current = { x: e.clientX, y: e.clientY }; timer.current = setTimeout(edit, 550); } }}
+        {showThought && <section className="chat-profile-thought" aria-label="心声" onContextMenu={e => { if (!preview && !readOnlyHistory && !editing) { e.preventDefault(); edit(); } }}
+            onPointerDown={e => { if (!preview && !readOnlyHistory && !editing && e.button === 0) { clearPress(); pressStart.current = { x: e.clientX, y: e.clientY }; timer.current = setTimeout(edit, 550); } }}
             onPointerUp={clearPress} onPointerCancel={clearPress} onPointerMove={e => { if (Math.hypot(e.clientX - pressStart.current.x, e.clientY - pressStart.current.y) > 8) clearPress(); }} onPointerLeave={clearPress}>
-            <span className="chat-profile-caption">心声</span>
+            <span className="chat-profile-caption">心声{readOnlyHistory ? ' · 当次回复' : ''}</span>
             {editing ? <div className="space-y-3 text-slate-800 bg-white rounded-xl p-3 [color-scheme:light]">
                 <textarea aria-label="编辑心声" className="w-full min-h-32 border rounded-lg p-2 text-base" value={draft} onChange={e => setDraft(e.target.value)} />
                 {error && <p role="alert">{error}</p>}
                 <div className="flex gap-4"><button type="button" onClick={async () => { if (draft.trim() || await requestConfirm({ title: '清空心声', message: '保存空白内容后，下次请求的当前心声为空。', confirmText: '清空', variant: 'danger' })) save(draft); }}>保存</button><button type="button" onClick={() => setEditing(false)}>取消</button><button type="button" onClick={async () => { if (await requestConfirm({ title: '删除心声', message: '删除后，下次请求的当前心声为空，不会回退到旧心声。', confirmText: '删除', variant: 'danger' })) save(''); }}>删除</button></div>
-            </div> : <p tabIndex={preview ? undefined : 0} onKeyDown={e => { if (e.key === 'Enter') edit(); }}>{currentThought || '暂无心声'}{!preview && <small className="block opacity-60 text-xs mt-2">长按编辑或删除</small>}</p>}
+            </div> : <p tabIndex={preview || readOnlyHistory ? undefined : 0} onKeyDown={e => { if (e.key === 'Enter') edit(); }}>{currentThought || '暂无心声'}{!preview && !readOnlyHistory && <small className="block opacity-60 text-xs mt-2">长按编辑或删除</small>}</p>}
         </section>}
         <ProfileEmotionList character={character} preview={preview} />
     </>;
@@ -74,9 +79,11 @@ type Props = {
     onSchedule?: () => void;
     onPlayTheater?: (index: number) => void;
     onMemory?: () => void;
+    /** Personal fork: 点头像进名片时带来的那条消息心声。known=false 表示旧消息没存过。 */
+    innerStateOverride?: { text: string; known: boolean };
 };
 
-export default function ChatCharacterProfile({ character, schedule, initialTab = '当前', preview = false, customCss = character.chatProfileAppearance?.customCss, onClose, onSchedule, onPlayTheater, onMemory }: Props) {
+export default function ChatCharacterProfile({ character, schedule, initialTab = '当前', preview = false, customCss = character.chatProfileAppearance?.customCss, onClose, onSchedule, onPlayTheater, onMemory, innerStateOverride }: Props) {
     const dialog = useRef<HTMLDialogElement>(null);
     const scroll = useRef<HTMLDivElement>(null);
     const tablist = useRef<HTMLDivElement>(null);
@@ -138,7 +145,8 @@ export default function ChatCharacterProfile({ character, schedule, initialTab =
                         <p className="chat-profile-remark"><span>备注</span>{characterRemark(character.description) || '未填写'}</p>
                         <span className="chat-profile-divider" aria-hidden="true">✦</span>
                     </header>
-                    {scheduleOn && character.emotionConfig?.enabled && <ProfileEmotion preview={preview} key={character.id} character={character} fallback={slots[current]?.innerThought} />}
+                    {/* Personal fork: 点头像看历史心声不受日程/情绪开关限制；无 override 时按原门槛显示当前心声 */}
+                    {(innerStateOverride || (scheduleOn && character.emotionConfig?.enabled)) && <ProfileEmotion preview={preview} key={character.id} character={character} fallback={slots[current]?.innerThought} override={innerStateOverride} />}
                 </div> : <>
                     <header className="chat-profile-page-heading"><p>{character.name}</p><h2>{tab === '设定' ? '角色设定' : '今日日程'}</h2></header>
                     {tab === '设定' ? <div className="chat-profile-editor">

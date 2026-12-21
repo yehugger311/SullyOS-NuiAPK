@@ -1335,7 +1335,8 @@ interface MessageItemProps {
     isLastInGroup: boolean;
     activeTheme: ChatTheme;
     charAvatar: string;
-    onOpenCharacterProfile?: () => void;
+    // Personal fork: 点头像进名片时带出这条消息的心声（一次回复一个心声，同一轮气泡共享）。
+    onOpenCharacterProfile?: (msg?: Message) => void;
     charName: string;
     locationPinCharId?: string;
     userAvatar: string;
@@ -1657,7 +1658,7 @@ const MessageItem = React.memo(({
             <>
                 <Wrap type={opensProfile ? 'button' : undefined}
                     aria-label={opensProfile ? `查看${charName}的角色名片` : undefined}
-                    onClick={opensProfile ? (event: React.MouseEvent) => { event.stopPropagation(); onOpenCharacterProfile?.(); } : undefined}
+                    onClick={opensProfile ? (event: React.MouseEvent) => { event.stopPropagation(); onOpenCharacterProfile?.(m); } : undefined}
                     className={`${visible ? 'sully-chat-avatar-wrap' : ''} ${hasCaption ? 'block' : ''} relative ${avatarSizeClass} z-0 ${turnAvatar ? 'sully-chat-turn-avatar' : 'sully-chat-message-avatar'}`}>
                     {visible && (
                         <>

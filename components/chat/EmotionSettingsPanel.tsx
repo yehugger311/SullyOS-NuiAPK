@@ -297,7 +297,7 @@ const EmotionSettingsPanel: React.FC<EmotionSettingsPanelProps> = ({
 
             {!scheduleOn && (
                 <div className="text-[11px] text-slate-400 bg-slate-50 border border-dashed border-slate-200 rounded-lg px-3 py-2">
-                    尚未选择日程风格。选择「生活系」或「意识系」后，情绪/意识流会自动启用。
+                    日程与情绪已拆成独立开关。开启日程后才会生成作息与刷新意识流；情绪评估由「情绪感知」开关单独控制。
                 </div>
             )}
 
@@ -306,11 +306,13 @@ const EmotionSettingsPanel: React.FC<EmotionSettingsPanelProps> = ({
                 value={apiConfig.emotionApi}
                 onCommit={(next) => {
                     updateApiConfig({ emotionApi: next });
-                    onSave?.({ enabled: isScheduleFeatureOn(char) });
+                    // Personal fork: 情绪开关已与日程完全独立——保存 API 不再联动改写 enabled，
+                    // 保持当前情绪开关值。情绪评估由面板顶部的「情绪感知」开关单独控制。
+                    onSave?.({ enabled: !!char.emotionConfig?.enabled });
                 }}
                 followButtonLabel="清空并回退主 API"
                 globalScopeNotice="全局共用 · 修改后对所有角色的情绪与意识流评估生效"
-                helperText="与日程开关联动：日程开启时自动启用情绪评估。留空时自动使用主对话 API。"
+                helperText="情绪评估开关独立于日程；日程生成与意识流刷新也走这个副 API。留空时自动使用主对话 API。"
                 meta={{ appId: 'chat', appName: '消息', charId: char.id, charName: char.name }}
             />
 
