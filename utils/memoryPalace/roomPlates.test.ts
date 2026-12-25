@@ -74,6 +74,26 @@ describe('mergePlateEntries — 合并语义', () => {
         expect(merged[0].text.length).toBe(PLATE_ENTRY_HARD_MAX_CHARS);
     });
 
+    it('超长条目在句子边界收尾，不留半截话；无标点时补省略号', () => {
+        // 句号落在过半区间、后面还有一大段超长文本 → 退回到这个完整句子收尾
+        const firstSentence = '她习惯每周末整理房间并且会泡一壶热茶放在窗边慢慢喝完，然后把读了一半的书重新摆回书架最顺手的位置。';
+        expect(firstSentence.length).toBeGreaterThanOrEqual(45);
+        expect(firstSentence.length).toBeLessThan(PLATE_ENTRY_HARD_MAX_CHARS);
+        const withSentence = firstSentence + '这是一个很长的后续描述用来撑爆字数上限'.repeat(5);
+        const a = mergePlateEntries('user_room', [], [{ text: withSentence }], NOW);
+        expect(a[0].text).toBe(firstSentence);
+        // 一整句没有任何标点 → 定长截断并补省略号，长度仍为硬上限
+        const noPunct = mergePlateEntries('user_room', [], [{ text: 'x'.repeat(300) }], NOW);
+        expect(noPunct[0].text.length).toBe(PLATE_ENTRY_HARD_MAX_CHARS);
+        expect(noPunct[0].text.endsWith('…')).toBe(true);
+    });
+
+    it('条目正文里的内部引用标签（[R3]/[U0] 等）被清掉', () => {
+        const merged = mergePlateEntries('self_room', [], [{ text: '[R3] 我其实很喜欢安静地待着' }], NOW);
+        expect(merged[0].text).toBe('我其实很喜欢安静地待着');
+        expect(merged[0].text).not.toContain('R3');
+    });
+
     it('空文本/纯空白条目丢弃', () => {
         const merged = mergePlateEntries('user_room', [], [{ text: '   ' }, { text: '' }], NOW);
         expect(merged).toHaveLength(0);

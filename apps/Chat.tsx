@@ -5200,8 +5200,8 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                                 <div className="text-[11px] text-slate-400 mt-1">内心整理 · {groups.reduce((s, g) => s + g.items.length, 0)} 项变化</div>
                             </div>
 
-                            {/* 内容列表 */}
-                            <div className="flex-1 overflow-y-auto px-5 pb-4 space-y-3 no-scrollbar">
+                            {/* 内容列表（全部展开，可滚动查看） */}
+                            <div className="flex-1 overflow-y-auto px-5 pb-4 space-y-3">
                                 {groups.map(g => (
                                     <div key={g.key}
                                         className="rounded-2xl overflow-hidden"
@@ -5221,18 +5221,15 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                                             >{g.items.length}</span>
                                         </div>
                                         <div className="px-4 py-2 space-y-1.5">
-                                            {g.items.slice(0, 3).map((it, i) => (
+                                            {g.items.map((it, i) => (
                                                 <div key={i} className="text-[12px] leading-relaxed text-slate-700 flex gap-2">
                                                     <span className="shrink-0 mt-[7px] w-1 h-1 rounded-full" style={{ background: g.accent }} />
                                                     <span className="flex-1">
                                                         {it.sub && <span className="text-[10px] font-semibold mr-1.5 px-1.5 py-0.5 rounded" style={{ background: `${g.accent}18`, color: g.accent }}>{it.sub}</span>}
-                                                        <span>{it.content.length > 80 ? it.content.slice(0, 80) + '…' : it.content}</span>
+                                                        <span>{it.content}</span>
                                                     </span>
                                                 </div>
                                             ))}
-                                            {g.items.length > 3 && (
-                                                <div className="text-[10px] text-slate-400 pl-3">还有 {g.items.length - 3} 条…</div>
-                                            )}
                                         </div>
                                     </div>
                                 ))}

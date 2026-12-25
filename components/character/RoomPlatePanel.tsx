@@ -6,7 +6,8 @@ import {
     PencilSimple, Trash,
 } from '@phosphor-icons/react';
 import type { PlateEntry, PlateRoom, RoomPlate } from '../../utils/memoryPalace/types';
-import { PLATE_ROOMS, PLATE_TITLES, PLATE_ENTRY_CAPS, PLATE_ENTRY_HARD_MAX_CHARS } from '../../utils/memoryPalace/types';
+import { PLATE_ROOMS, PLATE_TITLES, PLATE_ENTRY_CAPS } from '../../utils/memoryPalace/types';
+import { clipPlateEntryText } from '../../utils/memoryPalace/roomPlateCore';
 import { ROOM_PLATES_UPDATED_EVENT, RoomPlateDB, mutatePlate } from '../../utils/memoryPalace/db';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 
@@ -186,7 +187,7 @@ const RoomPlatePanel: React.FC<RoomPlatePanelProps> = ({ charId, userName }) => 
     const commitEdit = () => {
         if (!editing) return;
         const { room, entryId } = editing;
-        const text = editing.draft.replace(/\s+/g, ' ').trim().slice(0, PLATE_ENTRY_HARD_MAX_CHARS);
+        const text = clipPlateEntryText(editing.draft);
         setEditing(null);
         setNotice(null);
         if (!text) return;

@@ -48,6 +48,40 @@ export function generateEntryId(): string {
     return `pe_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+/**
+ * 清掉条目正文里漏进来的内部引用标签（如 `[R3]`、`[U0]`、`[B1]`、`[S2]`）。
+ *
+ * 这些标签是提示词给模型看的「现有条目编号」，只该出现在 basedOn 字段里；模型偶尔会
+ * 把 `[R3]` 一并复述进 text，落库后就会在门牌上看到 «R3» 这种莫名其妙的字样。
+ */
+const ENTRY_LABEL_RE = /\[[URBS]\d+\]/g;
+export function stripEntryLabels(text: string): string {
+    return (text || '').replace(ENTRY_LABEL_RE, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * 门牌条目落库前的统一收尾：清标签、压空白、超长时在句子边界收尾。
+ *
+ * 过去超 90 字直接 `slice(0, 90)` 硬切，一句话常常断在半个词上、看着「话说一半没说完」。
+ * 现在优先退回到最后一个句末标点（。！？；）或逗号处，让留下的部分是一句完整的话；
+ * 实在没有标点（如纯连续字符）才退回定长截断并补省略号，总长仍为 maxChars。
+ */
+export function clipPlateEntryText(
+    raw: string,
+    maxChars: number = PLATE_ENTRY_HARD_MAX_CHARS,
+): string {
+    const text = stripEntryLabels(raw);
+    if (text.length <= maxChars) return text;
+    const head = text.slice(0, maxChars);
+    let cut = -1;
+    for (const mark of ['。', '！', '？', '；', '，', '、']) {
+        cut = Math.max(cut, head.lastIndexOf(mark));
+    }
+    // 收尾点太靠前就把大半条内容丢了，不如定长截断；至少保留一半才在标点处收尾
+    if (cut >= Math.floor(maxChars * 0.5)) return head.slice(0, cut + 1).trim();
+    return `${head.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
 /** 每个房间的条目标签前缀（与消化提示词的 U0/R0 标签习惯对齐） */
 export const ROOM_LABEL_PREFIX: Record<PlateRoom, string> = {
     user_room: 'U',
@@ -120,11 +154,8 @@ export function mergePlateEntries(
     const usedIds = new Set<string>();
 
     for (const item of items) {
-        let text = (item.text || '').replace(/\s+/g, ' ').trim();
+        const text = clipPlateEntryText(item.text || '');
         if (!text) continue;
-        if (text.length > PLATE_ENTRY_HARD_MAX_CHARS) {
-            text = text.slice(0, PLATE_ENTRY_HARD_MAX_CHARS);
-        }
         if (room === 'bedroom' && violatesBedroomRule(text)) {
             console.warn(`🚪 [RoomPlate] 卧室门牌拦截关系命名条目: "${text.slice(0, 40)}"`);
             continue;
@@ -339,7 +370,7 @@ export function mergeSubmissionsIntoEntries(
     for (const line of lines) {
         if (entries.length >= PLATE_ENTRY_CAPS[room]) break;
         const { text: rawText, tag } = parseSubmissionLine(line);
-        const text = rawText.replace(/\s+/g, ' ').trim().slice(0, PLATE_ENTRY_HARD_MAX_CHARS);
+        const text = clipPlateEntryText(rawText);
         if (!text || seen.has(text)) continue;
         if (room === 'bedroom' && violatesBedroomRule(text)) continue;
         seen.add(text);
@@ -427,6 +458,7 @@ ${materialBlock}`;
 4. **不超过各门牌的条目上限**。位置不够时留最重要的——被迫舍弃是正常的。
 5. 每条给一个 **tag**（2-4 字分类，如：家庭、居住、重要他人、工作、雷区、习惯、性格、约定、默契、技能）。
 6. ${userName} 直接用名字称呼。条目内容严禁使用半角双引号 "，引用一律用「」。
+7. 条目正文里不要写 [R0]/[U2]/[B1]/[S3] 这类编号标签，它们只用于 basedOn 字段；每条写完整的一句话，不要写到一半断掉。
 
 ${roomBlocks}
 
@@ -443,5 +475,6 @@ export const PLATE_USER_TURN = '请开始整理。';
  */
 export function parsePlateLlmReply(reply: string): PlateLLMItem[] {
     return safeParseJsonArray(reply || '')
-        .filter(item => item && typeof item.text === 'string' && isPlateRoom(item.room)) as PlateLLMItem[];
+        .filter(item => item && typeof item.text === 'string' && isPlateRoom(item.room))
+        .map(item => ({ ...item, text: stripEntryLabels(item.text) })) as PlateLLMItem[];
 }
