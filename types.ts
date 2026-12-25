@@ -2702,6 +2702,12 @@ export interface StoryTheaterEntry {
     /** 本剧情中用户执笔的身份；缺省时使用真实用户档案。 */
     mask?: StoryTheaterMaskSelection;
     characterIds: string[];
+    /** Personal fork：当前在场角色 id；缺省=characterIds（老剧情全员在场）。离场只改这里，不动 characterIds。 */
+    activeCastIds?: string[];
+    /** Personal fork：已离场角色 id，用于区分「从未加入」与「曾离场」。 */
+    departedCastIds?: string[];
+    /** Personal fork：AI 建议加入但被用户拒绝过的角色 id，本剧情不再重复建议。 */
+    declinedInviteIds?: string[];
     /** true=像【陪伴】一样，把第三人称正文分别写入每个角色的正常记忆流。 */
     writesToCharacterMemory: boolean;
     /** 每位演员各自的剧情时间锚点（datetime-local 字符串），允许跨时区/跨世界线。 */

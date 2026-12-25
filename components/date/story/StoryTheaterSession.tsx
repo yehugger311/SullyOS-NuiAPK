@@ -17,7 +17,7 @@ import {
 import { trackEvent } from '../../../utils/analytics';
 import { MeetingGeneration } from '../../../utils/meetingGeneration';
 import { throwIfAborted } from '../../../utils/abortSignal';
-import { Archive, ArrowBendDownRight, ArrowClockwise, ArrowLeft, Broadcast, CaretDown, CaretLeft, CaretRight, ChatCircleDots, Clock, Database, DownloadSimple, Eye, EyeSlash, FilmSlate, GearSix, HeartStraight, Key, MapPin, PaperPlaneTilt, PencilSimple, SlidersHorizontal, SpinnerGap, Trash, X } from '@phosphor-icons/react';
+import { Archive, ArrowBendDownRight, ArrowClockwise, ArrowLeft, Broadcast, CaretDown, CaretLeft, CaretRight, ChatCircleDots, Clock, Database, DownloadSimple, Eye, EyeSlash, FilmSlate, GearSix, HeartStraight, Key, MapPin, PaperPlaneTilt, PencilSimple, Plus, SlidersHorizontal, SpinnerGap, Trash, UserMinus, UsersThree, X } from '@phosphor-icons/react';
 import { useOS } from '../../../context/OSContext';
 import TokenImg from '../../os/TokenImg';
 import { useConfirmDialog } from '../../../hooks/useConfirmDialog';
@@ -37,6 +37,8 @@ import {
     buildStoryHistory,
     buildStoryIdentityGuard,
     buildStoryMiniTheaterReminder,
+    buildStoryCastPresenceGuard,
+    buildStoryCastInviteInstruction,
     buildTheaterPersona,
     compileStoryPreset,
     prepareStoryGenerationSettings,
@@ -53,6 +55,8 @@ import {
     makeStoryTheaterFileName,
     createStoryTheaterMirrorMessage,
     parseStoryDisplayBlocks,
+    parseStoryCastInvite,
+    stripStoryCastInvite,
     REAL_COMPANION_MEMORY_GUARD,
     RELATIONSHIP_TEXTURE_GUIDE,
     resolveStoryTheaterMask,
@@ -61,6 +65,8 @@ import {
     resolveStoryPresetDocument,
     selectStoryArchiveBatch,
     storyTheaterMemoryRecipientIds,
+    storyTheaterActiveCastIds,
+    storyTheaterPresentActorIds,
     storyTheaterThreadId,
     type StoryAffinityInput,
     type StoryApiMessage,
@@ -296,9 +302,13 @@ export const StoryOutput: React.FC<{ content: string; onChoose?: (text: string) 
 const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, onEdit, onOpenVectorMemory, onOpenArchives, onEntryChange }) => {
     const { characters, userProfile, groups, realtimeConfig, apiConfig, memoryPalaceConfig, remoteVectorConfig, updateCharacter, addToast } = useOS();
     const threadId = storyTheaterThreadId(entry.id);
-    const actors = useMemo(() => characters.filter(char => entry.characterIds.includes(char.id)), [characters, entry.characterIds]);
+    // Personal fork：按「当前在场」驱动正文生成、记忆镜像与消化；离场角色不再接收后续楼层。
+    const actors = useMemo(() => {
+        const presentIds = new Set(storyTheaterPresentActorIds(entry));
+        return characters.filter(char => presentIds.has(char.id));
+    }, [characters, entry.activeCastIds, entry.characterIds]);
     const memoryActors = useMemo(() => {
-        const recipientIds = new Set(storyTheaterMemoryRecipientIds(entry));
+        const recipientIds = new Set(storyTheaterActiveCastIds(entry));
         return characters.filter(char => recipientIds.has(char.id));
     }, [characters, entry]);
     const mask = useMemo(() => resolveStoryTheaterMask(entry.mask, userProfile, characters, masks), [characters, entry.mask, masks, userProfile]);
@@ -318,6 +328,19 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
     const affinityEnabled = useMemo(() => effectivePreset.document.prompts.some(prompt => prompt.id === 'nmj-v65-affinity-control' && prompt.enabled), [effectivePreset.document]);
     const selectedBooks = useMemo(() => dedupeTheaterWorldbooks(memoryActors).filter(book => entry.selectedWorldbookIds.includes(book.id)), [memoryActors, entry.selectedWorldbookIds]);
     const canStart = hasStoryTheaterParticipant(entry, characters);
+    // Personal fork：在场角色管理。presentIds=此刻在场；departedIds=已离场（手动可重新加入，AI 建议时排除）。
+    const presentIds = useMemo(() => new Set(storyTheaterPresentActorIds(entry)), [entry.activeCastIds, entry.characterIds]);
+    const departedIds = useMemo(() => new Set(entry.departedCastIds || []), [entry.departedCastIds]);
+    const declinedIds = useMemo(() => new Set(entry.declinedInviteIds || []), [entry.declinedInviteIds]);
+    const joinableChars = useMemo(
+        () => characters.filter(char => !presentIds.has(char.id) && !(entry.mask?.type === 'character' && entry.mask.id === char.id)),
+        [characters, presentIds, entry.mask],
+    );
+    const aiCandidateChars = useMemo(
+        () => joinableChars.filter(char => !departedIds.has(char.id) && !declinedIds.has(char.id)),
+        [joinableChars, departedIds, declinedIds],
+    );
+    const departedChars = useMemo(() => characters.filter(char => departedIds.has(char.id)), [characters, departedIds]);
     const [messages, setMessages] = useState<Message[]>([]);
     const [input, setInput] = useState('');
     const [sending, setSending] = useState(false);
@@ -385,6 +408,8 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
     const [expandedArchivedIds, setExpandedArchivedIds] = useState<Set<number>>(() => new Set());
     const [exporting, setExporting] = useState(false);
     const [showQuickPreset, setShowQuickPreset] = useState(false);
+    // Personal fork：AI 入场建议等本轮生成完全收尾、UI 空闲后再弹确认框，避免 joinActor 被忙碌保护挡掉。
+    const [pendingCastInvite, setPendingCastInvite] = useState<{ name: string; reason?: string } | null>(null);
     const [rerollingId, setRerollingId] = useState<number | null>(null);
     const [messageMenu, setMessageMenu] = useState<Message | null>(null);
     const [editingMessage, setEditingMessage] = useState<Message | null>(null);
@@ -413,6 +438,65 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
         else if (!sessionBusy && !sendLock.current && !archiveLock.current) onBack();
     };
     useLocalBackHandler(() => { goBack(); return true; }, 20);
+
+    // Personal fork：手动把角色加入在场名单；从下一层起 TA 才收到记忆镜像、以自己视角参与。
+    const joinActor = useCallback(async (char: CharacterProfile) => {
+        if (sessionBusy) return;
+        const active = [...new Set([...storyTheaterPresentActorIds(entry), char.id])];
+        await onEntryChange({
+            ...entry,
+            characterIds: [...new Set([...entry.characterIds, char.id])],
+            activeCastIds: active,
+            departedCastIds: (entry.departedCastIds || []).filter(id => id !== char.id),
+            declinedInviteIds: (entry.declinedInviteIds || []).filter(id => id !== char.id),
+            selectedWorldbookIds: [...new Set([...entry.selectedWorldbookIds, ...(char.mountedWorldbooks || []).map(book => book.id)])],
+            characterContextLimits: { ...entry.characterContextLimits, ...(entry.characterContextLimits[char.id] === undefined ? { [char.id]: 100 } : {}) },
+            updatedAt: Date.now(),
+        });
+        addToast(`${char.name} 已加入，将从下一层开始以 TA 自己的视角参与`, 'success');
+    }, [addToast, entry, onEntryChange, sessionBusy]);
+
+    // Personal fork：让角色离场，二次确认防误触；离场后不再写入 TA 的记忆镜像，等于退出。
+    const leaveActor = useCallback(async (char: CharacterProfile) => {
+        if (sessionBusy) return;
+        const ok = await requestConfirm({
+            title: `让 ${char.name} 离场？`,
+            message: `离场后 ${char.name} 不再参与本剧情，也不会收到、总结离场之后发生的剧情记忆，相当于退出。之前已写给 TA 的记忆仍保留，可随时重新加入。`,
+            confirmText: '确认离场',
+            variant: 'warning',
+        });
+        if (!ok) return;
+        const active = storyTheaterPresentActorIds(entry).filter(id => id !== char.id);
+        await onEntryChange({
+            ...entry,
+            activeCastIds: active,
+            departedCastIds: [...new Set([...(entry.departedCastIds || []), char.id])],
+            updatedAt: Date.now(),
+        });
+        addToast(`${char.name} 已离场，之后的剧情不会再写入 TA 的记忆`, 'info');
+    }, [addToast, entry, onEntryChange, requestConfirm, sessionBusy]);
+
+    // Personal fork：AI 在正文外建议加入新成员时，弹确认框让用户决定；拒绝则本剧情不再重复建议。
+    const handleCastInvite = useCallback(async (invite: { name: string; reason?: string }) => {
+        const char = aiCandidateChars.find(item => item.name === invite.name || item.name.toLowerCase() === invite.name.toLowerCase());
+        if (!char) return;
+        const ok = await requestConfirm({
+            title: `是否加入角色 ${char.name}？`,
+            message: `${invite.reason ? `剧情里 ${invite.reason}。\n\n` : ''}加入后 TA 将从下一层开始以自己视角参与，不会知道加入之前你与其他角色独处的内容；之后可随时在「在场角色」里让 TA 离场。`,
+            confirmText: '加入角色',
+        });
+        if (ok) await joinActor(char);
+        else {
+            await onEntryChange({ ...entry, declinedInviteIds: [...new Set([...(entry.declinedInviteIds || []), char.id])], updatedAt: Date.now() });
+        }
+    }, [aiCandidateChars, entry, joinActor, onEntryChange, requestConfirm]);
+
+    useEffect(() => {
+        if (!pendingCastInvite || sessionBusy) return;
+        const invite = pendingCastInvite;
+        setPendingCastInvite(null);
+        void handleCastInvite(invite);
+    }, [pendingCastInvite, sessionBusy, handleCastInvite]);
 
     const loadMessages = useCallback(async () => {
         const rows = await DB.getMessagesByCharId(threadId, true);
@@ -860,6 +944,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
 
     const send = useCallback(async (rerollTarget?: Message, continueRequested = false) => {
         if (sendLock.current || !canStart) return;
+        if (memoryActors.length === 0) { addToast('当前没有在场角色，请先在设置面板「在场角色」里加入角色', 'info'); return; }
         sendLock.current = true;
         setSending(true);
         const generation = new MeetingGeneration(rerollTarget ? '重随剧情见面' : '剧情见面生成');
@@ -956,6 +1041,15 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             const multiAffinityGuide = affinityEnabled ? buildStoryMultiAffinityGuide(actors.map(actor => ({ id: actor.id, name: actor.name }))) : '';
             const affinityAwarenessReminder = affinityInputs.map(item => buildStoryAffinityAwarenessReminder(item, item.characterName || '当前角色')).filter(Boolean).join('\n\n');
             const identityGuard = buildStoryIdentityGuard(effectivePreset.document, promptIdentityName, actors.map(actor => actor.name));
+            // Personal fork：在场/离场知情边界 + 可选新成员入场建议。
+            const castPresenceGuard = buildStoryCastPresenceGuard(
+                actors.map(actor => actor.name),
+                [],
+                departedChars.map(char => char.name),
+            );
+            const castInviteInstruction = !isReroll && !assistantOpening
+                ? buildStoryCastInviteInstruction(aiCandidateChars.map(char => char.name))
+                : '';
             const modelInput = appendStoryAffinityInputs(modelText, affinityInputs);
             const historyMessages = buildStoryHistory(visibleHistory).map(message => ({
                 ...message,
@@ -986,6 +1080,8 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                     ...(affinityEnabled ? [{ role: 'system' as const, content: RELATIONSHIP_TEXTURE_GUIDE }] : []),
                     ...(affinityAwarenessReminder ? [{ role: 'system' as const, content: affinityAwarenessReminder }] : []),
                     { role: 'system' as const, content: identityGuard },
+                    ...(castPresenceGuard ? [{ role: 'system' as const, content: castPresenceGuard }] : []),
+                    ...(castInviteInstruction ? [{ role: 'system' as const, content: castInviteInstruction }] : []),
                     ...(isReroll ? [{ role: 'system' as const, content: STORY_REROLL_INSTRUCTION }] : []),
                 ];
                     // appendStoryUserTurn 保留预填充/兼容规则，再替换本轮消息为公共管线认识的引用。
@@ -1021,7 +1117,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             const rawContent = prefill && !generated.startsWith(prefill) ? `${prefill}${generated}` : generated;
             // 关系绝对值要承接最近一轮，即使那轮刚被折叠进事件盒，也不能回退到 50。
             const previousAssistantContent = [...history].reverse().find(message => message.role === 'assistant')?.content || '';
-            const content = affinityEnabled
+            const reconciled = affinityEnabled
                 ? reconcileStoryAffinityScores(
                     rawContent,
                     previousAssistantContent,
@@ -1029,6 +1125,9 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                     actors.map(actor => ({ id: actor.id, name: actor.name })),
                 )
                 : rawContent;
+            // Personal fork：把模型给出的入场建议标签从正文剥离，正文/历史/镜像都不含它。
+            const castInvite = parseStoryCastInvite(reconciled);
+            const content = stripStoryCastInvite(reconciled);
             const replyMetadata = {
                 theaterPromptTokens: promptTokenCount,
                 theaterPromptTokensExact: promptTokenCountExact,
@@ -1059,6 +1158,8 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             }
             if (entry.writesToCharacterMemory) void applyActorMemoryPipeline();
             else void archiveIfNeeded();
+            // Personal fork：本轮正文已落库并写好在场镜像，排队等 UI 空闲后弹 AI 入场建议确认框。
+            if (castInvite && !isReroll) setPendingCastInvite(castInvite);
         } catch (error: any) {
             if (generation.signal.aborted) {
                 // 已发出的推进留在楼层里。清掉输入框中的副本，让用户只需写补充内容。
@@ -1084,7 +1185,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             setSending(false);
             setRerollingId(null);
         }
-    }, [canStart, actors, addToast, affinityDrafts, affinityEnabled, applyActorMemoryPipeline, archiveIfNeeded, buildActorContexts, buildMaskMemoryContext, callCompletion, effectivePreset, entry, groups, independentRecall, input, loadMessages, mask, memoryActors, promptIdentityName, primaryActor, realTime, realtimeConfig, saveCentralAndMirrors, sceneTimeFor, selectedBooks, threadId, timeJumpDraft, timeJumpPending, userProfile, onEntryChange]);
+    }, [canStart, actors, addToast, affinityDrafts, affinityEnabled, aiCandidateChars, applyActorMemoryPipeline, archiveIfNeeded, buildActorContexts, buildMaskMemoryContext, callCompletion, departedChars, effectivePreset, entry, groups, independentRecall, input, loadMessages, mask, memoryActors, promptIdentityName, primaryActor, realTime, realtimeConfig, saveCentralAndMirrors, sceneTimeFor, selectedBooks, threadId, timeJumpDraft, timeJumpPending, userProfile, onEntryChange]);
 
     const archivedCount = messages.filter(message => mirrorArchived(message, entry)).length;
     const confirmReroll = useCallback(async (target: Message) => {
@@ -1134,6 +1235,30 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             </div>
             <div className='mt-2 text-[9px] leading-4 text-violet-500'>{timeJumpPending ? '已设定：下一次推进时把本剧场时间跳到该时刻，随后照常续写。' : '选好日期时间后点「设定」，下一次推进即跳转。时间按你手机的时区填写，角色那边会换算成当地时刻显示。'}</div>
         </div>}
+    </div>;
+
+    // Personal fork：在场角色管理面板（放进「剧情设置」抽屉，与文风预设/剧情时间/关系备注并列）。
+    const castPanelNode = <div className='rounded-2xl border border-violet-200 bg-violet-50/60 overflow-hidden'>
+        <div className='px-3 py-2.5 flex items-center gap-2'><UsersThree size={15} className='text-violet-500' />
+            <span className='min-w-0 flex-1'><strong className='block text-[11px] font-bold text-violet-800'>当前在场角色 · {actors.length} 位</strong><span className='block mt-0.5 text-[9px] text-violet-500'>离场后不再写入 TA 的剧情记忆；新加入者从下一层开始以自己视角参与</span></span>
+        </div>
+        <div className='px-3 pb-3 border-t border-violet-200/70'>
+            <div className='pt-3 space-y-1.5'>
+                {actors.map(actor => <div key={actor.id} className='flex items-center gap-2.5 px-2.5 py-2 rounded-xl bg-white border border-slate-200'>
+                    <TokenImg value={actor.avatar} alt='' className='w-7 h-7 rounded-full object-cover' />
+                    <span className='min-w-0 flex-1 text-[11px] font-bold text-slate-700 truncate'>{actor.name}</span>
+                    <span className='text-[8px] font-bold text-emerald-600'>在场</span>
+                    <button type='button' disabled={sessionBusy || actors.length <= 1} onClick={() => void leaveActor(actor)} className='shrink-0 inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-rose-200 text-[9px] font-bold text-rose-600 disabled:opacity-30' title={actors.length <= 1 ? '至少保留一位在场角色' : `让 ${actor.name} 离场`}><UserMinus size={12} />离场</button>
+                </div>)}
+            </div>
+            <div className='mt-3 pt-3 border-t border-violet-200/70'>
+                <div className='text-[9px] font-bold text-violet-700'>手动加入角色</div>
+                {joinableChars.length === 0 ? <p className='mt-2 text-[9px] text-slate-400'>没有可加入的角色了。</p> : <div className='mt-2 flex flex-wrap gap-1.5'>
+                    {joinableChars.map(char => <button key={char.id} type='button' disabled={sessionBusy} onClick={() => void joinActor(char)} className='inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white border border-violet-200 text-[10px] font-bold text-violet-700 disabled:opacity-30' title={`加入 ${char.name}`}><Plus size={12} />{departedIds.has(char.id) ? '重新加入 ' : ''}{char.name}</button>)}
+                </div>}
+            </div>
+            <p className='mt-3 text-[9px] leading-4 text-slate-400'>剧情推进时，AI 认为合适也会建议加入新成员，由你确认后才生效。离场后该角色不会知道你与其他角色独处的内容，也不会再总结后续剧情记忆。</p>
+        </div>
     </div>;
 
     return <div className='relative h-full w-full flex flex-col bg-stone-100 text-slate-800'>
@@ -1260,6 +1385,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             onClose={() => setShowQuickPreset(false)}
             extraTabs={[
                 { key: 'time', label: '剧情时间', node: timePanelNode },
+                { key: 'cast', label: '在场角色', node: castPanelNode },
                 ...(affinityEnabled ? [{ key: 'affinity', label: '关系备注', node: affinityPanelNode }] : []),
             ]}
         />}

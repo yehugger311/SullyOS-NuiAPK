@@ -206,6 +206,9 @@ export const createStoryTheaterDraft = (now: number = Date.now()): StoryTheaterE
     openingMode: 'user',
     mask: { type: 'user' },
     characterIds: [],
+    activeCastIds: [],
+    departedCastIds: [],
+    declinedInviteIds: [],
     writesToCharacterMemory: false,
     characterMemoryDates: {},
     carryCharacterMemory: false,
@@ -236,6 +239,13 @@ export const normalizeStoryTheater = (entry: StoryTheaterEntry): StoryTheaterEnt
                 ? { type: 'custom', id: entry.mask.id }
                 : { type: 'user' },
         characterIds: Array.isArray(entry.characterIds) ? entry.characterIds.filter(Boolean) : [],
+        // Personal fork：老剧情/新草稿没有有效 activeCastIds 时全员在场，保持历史行为不变。
+        // UI 禁止全员离场，故空数组一律视为「未初始化」，回退到 characterIds。
+        activeCastIds: Array.isArray(entry.activeCastIds) && entry.activeCastIds.filter(Boolean).length > 0
+            ? entry.activeCastIds.filter(Boolean)
+            : (Array.isArray(entry.characterIds) ? entry.characterIds.filter(Boolean) : []),
+        departedCastIds: Array.isArray(entry.departedCastIds) ? entry.departedCastIds.filter(Boolean) : [],
+        declinedInviteIds: Array.isArray(entry.declinedInviteIds) ? entry.declinedInviteIds.filter(Boolean) : [],
         writesToCharacterMemory: entry.writesToCharacterMemory === true,
         characterMemoryDates: entry.characterMemoryDates || {},
         carryCharacterMemory: entry.writesToCharacterMemory ? true : entry.carryCharacterMemory === true,
@@ -1254,6 +1264,38 @@ export const storyTheaterMemoryRecipientIds = (entry: StoryTheaterEntry): string
     return [...ids];
 };
 
+/** Personal fork：当前在场演员 id（不含作为用户执笔身份的面具角色）。老剧情无 activeCastIds 时全员在场。 */
+export const storyTheaterPresentActorIds = (entry: StoryTheaterEntry): string[] =>
+    Array.isArray(entry.activeCastIds) ? entry.activeCastIds.filter(Boolean) : entry.characterIds;
+
+/** Personal fork：当前在场、会接收记忆镜像的角色（含作为用户执笔身份的角色）。 */
+export const storyTheaterActiveCastIds = (entry: StoryTheaterEntry): string[] => {
+    const ids = new Set(storyTheaterPresentActorIds(entry));
+    if (entry.mask?.type === 'character') ids.add(entry.mask.id);
+    return [...ids];
+};
+
+/** Personal fork：本轮在场名单的硬约束，避免中途入场/离场的角色越界知道私密剧情。 */
+export const buildStoryCastPresenceGuard = (
+    activeNames: string[],
+    joinedNames: string[] = [],
+    departedNames: string[] = [],
+): string => {
+    if (activeNames.length === 0) return '';
+    const lines = [
+        '### 本轮在场与知情边界（必须遵守）',
+        `- 本轮在场角色：${activeNames.join('、')}。只有这些角色此刻能听见、看见并回应。`,
+    ];
+    if (joinedNames.length > 0) {
+        lines.push(`- 本轮新加入：${joinedNames.join('、')}。他们只从加入这一层开始经历本剧情，不得对加入之前「你与已在场角色独处」的对话表现知情，也不得把那些内容当作自己的经历或写进自己的记忆。`);
+    }
+    if (departedNames.length > 0) {
+        lines.push(`- 已离场：${departedNames.join('、')}。他们不再接收此后发生的剧情，也不得知晓离场之后你与在场角色的独处内容。`);
+    }
+    lines.push('- 已离场或尚未加入的角色，不得被写成知晓他们不在场时发生的私密对话；第三人称旁白可以提及其离场，但不能让缺席者接收或回忆那段内容。');
+    return lines.join('\n');
+};
+
 const DISPLAY_BLOCK_META: Record<string, { kind: StoryDisplayBlockKind; title?: string }> = {
     scene_header: { kind: 'scene', title: '这一幕' },
     story_text: { kind: 'story' },
@@ -1452,6 +1494,44 @@ export const formatActorRecentMessages = (
         ? ''
         : `\n当前执笔身份是「${currentIdentity}」；不得把下列“记忆中的你”重新解释成当前身份。`;
     return `### ${char.name} 最近携带的专属原文上下文（${messages.length} 条）\n以下记录只属于「${char.name}」与原互动对象「${originalUser}」，不得并入其他角色的经历。${identityReminder}\n${rows.join('\n')}`;
+};
+
+/**
+ * Personal fork：解析模型在剧情正文之外给出的「建议加入角色」标签。
+ * 形如 <cast_invite name="角色B" reason="..."/>；仅在剧情自然需要新角色登场时输出。
+ * 一个回复至多取一条，避免一次弹多个确认框。
+ */
+export interface StoryCastInvite {
+    name: string;
+    reason?: string;
+}
+const CAST_INVITE_RE = /<cast_invite\b([^>]*?)\/?\s*>/i;
+const CAST_INVITE_ATTR_RE = /([a-zA-Z_]+)\s*=\s*["']([^"']*)["']/g;
+export const parseStoryCastInvite = (content: string): StoryCastInvite | null => {
+    const tag = CAST_INVITE_RE.exec(content || '');
+    if (!tag) return null;
+    const attrs: Record<string, string> = {};
+    for (const match of tag[1].matchAll(CAST_INVITE_ATTR_RE)) attrs[match[1].toLowerCase()] = match[2];
+    const name = (attrs.name || '').trim();
+    if (!name) return null;
+    return { name, reason: (attrs.reason || '').trim() || undefined };
+};
+/** 把建议标签从正文剥离，避免显示、入历史或写进角色记忆镜像。 */
+export const stripStoryCastInvite = (content: string): string => (content || '')
+    .replace(/<cast_invite\b[^>]*?\/?\s*>/gi, '')
+    .replace(/<\/\s*cast_invite\s*>/gi, '')
+    .trim();
+
+/** Personal fork：仅当存在可邀请的新角色时注入，让模型在剧情自然需要时主动建议入场。 */
+export const buildStoryCastInviteInstruction = (candidateNames: string[]): string => {
+    if (candidateNames.length === 0) return '';
+    return [
+        '### 新成员入场建议（可选，非必须）',
+        `用户还创建了这些尚未登场的角色：${candidateNames.join('、')}。`,
+        '只有当剧情自然推进到需要其中某位出场、且由用户而非你决定其加入时，才在正文之外单独输出一行：',
+        '<cast_invite name="角色名" reason="一句话说明为什么此刻适合入场"/>',
+        '不要为了凑人数硬拉角色；没有合适时机就什么都不输出。一次最多建议一位，name 必须严格取自上面的名单，reason 保持简短。',
+    ].join('\n');
 };
 
 export const buildStoryHistory = (messages: Message[]): StoryApiMessage[] => messages

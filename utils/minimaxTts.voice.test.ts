@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { stripEmotionTags, cleanTextForTts, parseVoiceOutput, insertSpeechBreaks, cleanVoiceMarkupForDisplay } from './minimaxTts';
+import { stripEmotionTags, cleanTextForTts, parseVoiceOutput, insertSpeechBreaks, cleanVoiceMarkupForDisplay, applyTtsPronunciation, prepareMiniMaxSpeechText } from './minimaxTts';
 
 describe('stripEmotionTags', () => {
   it('removes [emotion] / 【emotion】 tags anywhere, leaves prose', () => {
@@ -21,6 +21,25 @@ describe('cleanTextForTts', () => {
   });
   it('uses <语音> content (with attribute) when present', () => {
     expect(cleanTextForTts('显示文字<语音 emotion="happy">spoken (chuckle)</语音>')).toBe('spoken (chuckle)');
+  });
+});
+
+describe('applyTtsPronunciation', () => {
+  it('replaces the user name CiCi with CC for speech, case-insensitive and word-bounded', () => {
+    expect(applyTtsPronunciation('CiCi，欢迎回来')).toBe('CC，欢迎回来');
+    expect(applyTtsPronunciation('cici 今天好吗')).toBe('CC 今天好吗');
+    expect(applyTtsPronunciation('嗨CiCi呀')).toBe('嗨CC呀');
+    expect(applyTtsPronunciation('CC 已经到了')).toBe('CC 已经到了');
+  });
+  it('does not alter unrelated words or display-only cleaning', () => {
+    expect(applyTtsPronunciation('cicada 和 CiCiLi')).toBe('cicada 和 CiCiLi');
+    expect(cleanTextForTts('CiCi，你好')).toBe('CiCi，你好');
+  });
+  it('applies pronunciation in both MiniMax param versions', () => {
+    expect(prepareMiniMaxSpeechText('CiCi，回来啦', { minimaxParamVersion: 'natural-v2' } as any)).toBe('CC，回来啦');
+    const legacy = prepareMiniMaxSpeechText('CiCi，回来啦', undefined);
+    expect(legacy).toContain('CC');
+    expect(legacy).not.toContain('CiCi');
   });
 });
 

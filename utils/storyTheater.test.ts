@@ -42,6 +42,12 @@ import {
     resolveStoryTheaterMask,
     selectStoryArchiveBatch,
     storyTheaterMemoryRecipientIds,
+    storyTheaterPresentActorIds,
+    storyTheaterActiveCastIds,
+    buildStoryCastPresenceGuard,
+    buildStoryCastInviteInstruction,
+    parseStoryCastInvite,
+    stripStoryCastInvite,
     formatActorRecentMessages,
     formatStoryTheaterExport,
     makeStoryPresetFileName,
@@ -531,6 +537,40 @@ describe('剧情沙盒辅助逻辑', () => {
         const legacy = { ...createStoryTheaterDraft(1), archiveAfter: 40, archiveKeepRecent: undefined };
         expect(normalizeStoryTheater(legacy).archiveKeepRecent).toBe(5);
         expect(normalizeStoryTheater({ ...legacy, archiveAfter: 4, archiveKeepRecent: 99 }).archiveKeepRecent).toBe(3);
+    });
+
+    describe('Personal fork：动态在场名单与记忆隔离', () => {
+        it('老剧情与新草稿（无有效 activeCastIds）全员在场', () => {
+            const legacy = { ...createStoryTheaterDraft(1), characterIds: ['a', 'b'] };
+            delete (legacy as any).activeCastIds;
+            expect(storyTheaterPresentActorIds(legacy)).toEqual(['a', 'b']);
+            expect(normalizeStoryTheater(createStoryTheaterDraft(1)).activeCastIds).toEqual([]);
+            expect(normalizeStoryTheater(legacy).activeCastIds).toEqual(['a', 'b']);
+        });
+        it('离场只改 activeCastIds，characterIds 仍保留供删除清理', () => {
+            const entry = { ...createStoryTheaterDraft(1), characterIds: ['a', 'b'], activeCastIds: ['a'], departedCastIds: ['b'] };
+            expect(storyTheaterPresentActorIds(entry)).toEqual(['a']);
+            expect(normalizeStoryTheater(entry).activeCastIds).toEqual(['a']);
+            expect(normalizeStoryTheater(entry).characterIds).toEqual(['a', 'b']);
+        });
+        it('作为用户执笔身份的面具角色仍接收记忆镜像', () => {
+            const entry = { ...createStoryTheaterDraft(1), characterIds: ['b'], activeCastIds: ['b'], mask: { type: 'character' as const, id: 'a' } };
+            expect(storyTheaterActiveCastIds(entry)).toEqual(['b', 'a']);
+        });
+        it('在场边界与入场建议指令', () => {
+            const guard = buildStoryCastPresenceGuard(['A', 'B'], ['B'], ['C']);
+            expect(guard).toContain('本轮在场角色：A、B');
+            expect(guard).toContain('本轮新加入：B');
+            expect(guard).toContain('已离场：C');
+            expect(buildStoryCastInviteInstruction([])).toBe('');
+            expect(buildStoryCastInviteInstruction(['D'])).toContain('D');
+        });
+        it('解析并剥离入场建议标签，正文/历史/镜像不残留', () => {
+            const raw = '雨停了。<cast_invite name="角色B" reason="门被推开"/>\n';
+            expect(parseStoryCastInvite(raw)).toEqual({ name: '角色B', reason: '门被推开' });
+            expect(stripStoryCastInvite(raw)).toBe('雨停了。');
+            expect(parseStoryCastInvite('没有标签的正文')).toBeNull();
+        });
     });
 
     it('回复落地后只归档最旧部分，并且不会拆散一轮对话', () => {

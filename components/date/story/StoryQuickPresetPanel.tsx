@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { CaretLeft, CaretRight, Check, Clock, HeartStraight, SlidersHorizontal, X } from '@phosphor-icons/react';
+import { CaretLeft, CaretRight, Check, Clock, HeartStraight, SlidersHorizontal, UsersThree, X } from '@phosphor-icons/react';
 import type { StoryTheaterPresetDocument } from '../../../types';
 import { applyStoryPresetChoice, estimateStoryTokens } from '../../../utils/storyTheater';
 import { STORY_PRESET_SIMPLE_CHOICES } from './StoryPresetMaker';
@@ -41,7 +41,7 @@ const StoryQuickPresetPanel: React.FC<Props> = ({ document, hasOverride, onApply
                 <div className='flex items-center gap-3'><span className='w-9 h-9 rounded-full bg-slate-900 text-white grid place-items-center'><SlidersHorizontal size={17} /></span><div className='min-w-0 flex-1'><div className='text-[9px] tracking-[.2em] uppercase font-bold text-violet-500'>剧情设置</div><h2 className='text-sm font-bold truncate'>{document.name}</h2></div><button onClick={onClose} className='w-9 h-9 rounded-full grid place-items-center'><X size={18} /></button></div>
                 {extraTabs.length > 0 && <div className='mt-3 flex gap-1.5 overflow-x-auto'>
                     <button onClick={() => setActiveTab('preset')} className={`shrink-0 px-3 py-1.5 rounded-lg text-[10px] font-bold ${activeTab === 'preset' ? 'bg-violet-600 text-white' : 'bg-white border border-slate-200 text-slate-500'}`}>文风预设</button>
-                    {extraTabs.map(tab => <button key={tab.key} onClick={() => setActiveTab(tab.key)} className={`shrink-0 px-3 py-1.5 rounded-lg text-[10px] font-bold flex items-center gap-1 ${activeTab === tab.key ? 'bg-violet-600 text-white' : 'bg-white border border-slate-200 text-slate-500'}`}>{tab.key === 'time' ? <Clock size={12} /> : tab.key === 'affinity' ? <HeartStraight size={12} /> : null}{tab.label}</button>)}
+                    {extraTabs.map(tab => <button key={tab.key} onClick={() => setActiveTab(tab.key)} className={`shrink-0 px-3 py-1.5 rounded-lg text-[10px] font-bold flex items-center gap-1 ${activeTab === tab.key ? 'bg-violet-600 text-white' : 'bg-white border border-slate-200 text-slate-500'}`}>{tab.key === 'time' ? <Clock size={12} /> : tab.key === 'affinity' ? <HeartStraight size={12} /> : tab.key === 'cast' ? <UsersThree size={12} /> : null}{tab.label}</button>)}
                 </div>}
             </header>
 

@@ -360,12 +360,31 @@ export const buildVoiceSettings = (
 };
 
 /**
+ * 朗读前读音替换词典：只改送入 TTS 引擎的文本，不改界面显示与「转文字」原文。
+ * MiniMax 会把用户名 CiCi 当英文单词拼读成「奇奇」，替换成 CC 后按字母连读，
+ * 贴近用户想要的发音。规则为大小写不敏感的完整词匹配（中文紧邻也能命中）。
+ * 放在 prepareMiniMaxSpeechText 而非 cleanTextForTts，正是因为后者还承担显示原文。
+ */
+const TTS_PRONUNCIATION_RULES: Array<{ pattern: RegExp; replacement: string }> = [
+  { pattern: /\bCiCi\b/gi, replacement: 'CC' },
+];
+
+export const applyTtsPronunciation = (text: string): string => {
+  let out = text || '';
+  for (const rule of TTS_PRONUNCIATION_RULES) out = out.replace(rule.pattern, rule.replacement);
+  return out;
+};
+
+/**
  * 经典参数会自动在标点后补停顿；新版保留模型原生韵律，只尊重文本中明确写出的停顿标签。
  */
 export const prepareMiniMaxSpeechText = (
   text: string,
   vp: CharacterProfile['voiceProfile'],
-): string => getMiniMaxParamVersion(vp) === 'natural-v2' ? (text || '').trim() : insertSpeechBreaks(text);
+): string => {
+  const pronounced = applyTtsPronunciation(text);
+  return getMiniMaxParamVersion(vp) === 'natural-v2' ? pronounced.trim() : insertSpeechBreaks(pronounced);
+};
 
 export interface MiniMaxTtsPayloadOptions {
   languageBoost?: string;
