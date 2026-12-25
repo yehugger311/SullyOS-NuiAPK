@@ -64,7 +64,7 @@ import {
 import { isAmsgServerVersionAtLeast } from '../../utils/amsgWorkerVersion';
 import { trackEvent } from '../../utils/analytics';
 import {
-  canRelayWorkerUrl, fetchRelayUsage, getRelayDeploymentSource, isRelayTokenWellFormed, resolveWorkerFetchBase, type RelayUsageResult,
+  AMSG_RELAY_HOST, canRelayWorkerUrl, fetchRelayUsage, getRelayDeploymentSource, isRelayTokenWellFormed, resolveWorkerFetchBase, type RelayUsageResult,
 } from '../../utils/amsgRelay';
 import { formatBytes } from '../../utils/format';
 import {
@@ -1862,15 +1862,13 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
           className="mt-0.5 shrink-0 accent-primary disabled:opacity-40"
         />
         <span className="space-y-1">
-          <span className="block text-xs font-bold text-slate-700">大陆连接优化</span>
-          <span className="block text-[11px] leading-relaxed text-slate-400">
-            大陆网络连不上 Worker 时打开，请求经维护者的中转服务器转给你的 Worker。
+          <span className="block text-xs font-bold text-slate-700">
+            大陆连接优化
+            <span className="ml-1.5 align-middle rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">二改配置的中转</span>
           </span>
-          {relayDeployment === 'other' ? (
-            <span className="block text-[11px] leading-relaxed text-amber-600">
-              为防止二改中修改过的主动消息逻辑产生未经认证的流量（可能会被判定为滥用），非官方版本不能使用官方中转。
-            </span>
-          ) : null}
+          <span className="block text-[11px] leading-relaxed text-slate-400">
+            大陆网络连不上 Worker 时打开，请求经二改自行配置的中转（{AMSG_RELAY_HOST}）转给你的 Worker，不是官方默认中转。关掉开关就恢复直连。
+          </span>
           {relayAllowed && config.useRelay && config.workerUrl?.trim() && !canRelayWorkerUrl(config.workerUrl) ? (
             <span className="block text-[11px] leading-relaxed text-amber-600">
               中转只支持 https 域名地址，不能是 IP，也不能带端口或路径。现在这个地址会直接连。
@@ -1880,11 +1878,11 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
       </label>
       {relayAllowed && config.useRelay ? (
         <label className="block space-y-1.5">
-          <span className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest pl-1">中转令牌</span>
+          <span className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest pl-1">二改中转令牌</span>
           <ApiSecretInput
             value={config.relayToken || ''}
             onApply={next => void saveRelayToken(next)}
-            placeholder="在 SullyOS 的 Discord 群里发 /中转令牌 领取"
+            placeholder="填你配置的中转令牌"
             className="w-full bg-white border border-slate-200 rounded-2xl px-4 py-3 text-xs font-mono"
           />
           {!isRelayTokenWellFormed(config.relayToken) ? (
@@ -1894,9 +1892,9 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
               近 30 天：上传 {formatBytes(relayUsage.last30.up) || '0 B'} · 下载 {formatBytes(relayUsage.last30.down) || '0 B'} · {relayUsage.last30.requests} 次请求
             </span>
           ) : relayUsage?.kind === 'invalid-token' ? (
-            <span className="block text-[11px] leading-relaxed text-amber-600 pl-1">令牌无效或已过期，请在群里重新发 /中转令牌</span>
+            <span className="block text-[11px] leading-relaxed text-amber-600 pl-1">令牌无效或已过期，请核对你配置的二改中转令牌</span>
           ) : relayUsage?.kind === 'error' ? (
-            <span className="block text-[11px] leading-relaxed text-slate-400 pl-1">暂时查不到用量</span>
+            <span className="block text-[11px] leading-relaxed text-slate-400 pl-1">暂时查不到用量（设备连不上二改中转 {AMSG_RELAY_HOST} 的用量接口，或中转未返回用量数据，不影响主动消息）</span>
           ) : null}
         </label>
       ) : null}
@@ -2711,7 +2709,7 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
           {tab.id === 'diagnostics' && (diagnosticsCard || <p className="text-xs text-slate-500 leading-relaxed">连接后端后，可以在这里检查运行状态。</p>)}
           {tab.id === 'privacy' && <><h3>数据存在哪儿</h3><div className="text-xs leading-relaxed text-slate-600 space-y-3">
             <p>开了 2.0 以后，主动消息内容、提示词、相关配置，都会进入你自己部署的 Worker 及其 D1 数据库。</p>
-            <p>这是你自己的 Worker、你自己的库，数据不存进项目方的服务器。不过一键部署、后台调用搜索 / Notion / 飞书{IS_IOS_PACKAGE ? '' : ' / 小红书'}工具时，请求默认经项目的网络代理转发；开了「大陆连接优化」，发给 Worker 的请求还会经过官方中转。只要数据进库，能碰到这台 Worker / 数据库的人（也就是你自己）就能看到这些内容。</p>
+            <p>这是你自己的 Worker、你自己的库，数据不存进项目方的服务器。不过一键部署、后台调用搜索 / Notion / 飞书{IS_IOS_PACKAGE ? '' : ' / 小红书'}工具时，请求默认经项目的网络代理转发；开了「大陆连接优化」，发给 Worker 的请求还会经过二改自行配置的中转（{AMSG_RELAY_HOST}），不是官方默认中转。只要数据进库，能碰到这台 Worker / 数据库的人（也就是你自己）就能看到这些内容。</p>
             <p>如果你不接受把私密提示词、API Key 放进自己部署的服务，就不要开 2.0。</p>
           </div></>}
           {tab.id === 'advanced' && <><h3>高级信息与云端管理</h3>{advancedBody}</>}
@@ -2901,11 +2899,10 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
       message={(
         // 共用弹窗的正文默认是小号浅灰字；这份提醒要逐条读完，字号、颜色都提一档，重点加粗
         <ul className="list-disc pl-4 space-y-2.5 text-[15px] leading-relaxed font-medium text-slate-700">
-          <li>请求会先到<strong className="font-bold text-slate-900">维护者在美国的中转服务器</strong>，再转给你的 Worker。</li>
-          <li>中转要在中间解开加密，<strong className="font-bold text-slate-900">技术上看得到经过的全部内容</strong>：聊天消息、提示词、API Key 和后端密钥。中转<strong className="font-bold text-slate-900">不保存这些内容</strong>，也不会把你的 IP 转给 Worker。</li>
-          <li>要先在 SullyOS 的 Discord 群里，用<strong className="font-bold text-slate-900">已验证的账号</strong>发 /中转令牌 领一个令牌。中转<strong className="font-bold text-slate-900">只按账号、按天记流量和请求次数</strong>，保存 90 天，你随时能查。令牌 30 天不用会失效，也可以随时重领。</li>
-          <li>这是<strong className="font-bold text-slate-900">维护者自费搭的</strong>，不保证一直能用，但会尽力维护。连不上的时候，关掉开关就恢复直连。</li>
-          <li className="text-red-600 marker:text-red-600"><strong className="font-bold">中转只允许正常主动消息使用。恶意滥用 Worker 会被禁止使用中转，严重的会被移出社区！</strong></li>
+          <li>请求会先到<strong className="font-bold text-slate-900">二改自行配置的中转（{AMSG_RELAY_HOST}）</strong>，再转给你的 Worker。这不是官方默认中转。</li>
+          <li>中转要在中间解开加密，<strong className="font-bold text-slate-900">技术上看得到经过的全部内容</strong>：聊天消息、提示词、API Key 和后端密钥。中转由你自己配置和维护。</li>
+          <li>中转令牌由你自己配置，填好后才会走中转；令牌或 Worker 地址填错、当前网络连不上中转域名，都会导致体检失败。</li>
+          <li>连不上的时候，关掉开关就恢复直连；直连能否成功取决于这台设备能不能直接访问你的 Worker 地址。</li>
           <li>介意的话请别打开，可以看 Worker 地址下面的直连教程。</li>
         </ul>
       )}

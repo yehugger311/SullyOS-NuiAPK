@@ -104,6 +104,14 @@ export interface AmsgFetchFailureDescription {
   kind: AmsgFailKind;
 }
 
+/** 这次请求实际走的那条链路，用于把「直连」和「经二改中转」的报错分开说，别再误导用户去查直连教程。 */
+export interface AmsgFetchFailureContext {
+  /** 是否经二改配置的中转发出。 */
+  viaRelay?: boolean;
+  /** 实际中转域名（如 amsg.20260513ghost.top），显示真实链路用。 */
+  relayHost?: string;
+}
+
 /**
  * 把 fetch 抛出来的异常翻成人话。
  *
@@ -114,11 +122,15 @@ export interface AmsgFetchFailureDescription {
  *
  * 另外必须写明「这条路不通不影响到点推送」：推送是 Cloudflare 直接发给设备的，
  * 跟浏览器能不能连上 worker 是两条路。不写的话用户会以为主动消息整个废了。
+ *
+ * 个人二改：走二改中转时不能再说「这台设备直接去连 Cloudflare」和「照直连教程配一下」，
+ * 否则用户明明开了中转却以为中转没生效。按实际链路分岔说话。
  */
 export const describeAmsgFetchFailure = (
   error: unknown,
   phase: string,
   workerUrl?: string | null,
+  context?: AmsgFetchFailureContext,
 ): AmsgFetchFailureDescription => {
   const raw = formatUnknownError(error, 'Unknown error');
   const name = error instanceof Error
@@ -128,6 +140,9 @@ export const describeAmsgFetchFailure = (
       : '');
   const host = readWorkerHost(workerUrl);
   const where = host ? `（${host}）` : '';
+  const viaRelay = Boolean(context?.viaRelay);
+  const relayHost = context?.relayHost?.trim() || '';
+  const relayWhere = relayHost ? `（${relayHost}）` : '';
 
   if (looksLikeHtmlFallbackError(raw, name)) {
     // 网关 502/504/524 或 Worker 1101 崩溃同样返回 HTML 错误页，不能误报成「填成了普通网页地址」
@@ -147,14 +162,18 @@ export const describeAmsgFetchFailure = (
   if (looksLikeTimeoutError(raw, name)) {
     return {
       kind: '网络失败',
-      message: `主动消息 2.0 的${phase}请求等太久，超时了${where}。多半是当前网络到 Cloudflare 很慢或中途被掐断，稍后重试即可；一直这样的话，换个网络，或者照设置面板里 Worker 地址下面的「直连教程」配一下。\n到点的主动消息推送不走这条路，不受影响。`,
+      message: viaRelay
+        ? `主动消息 2.0 的${phase}请求等太久，超时了${where}。这次请求经二改配置的中转${relayWhere}转给你的 Worker，多半是当前网络到中转服务器慢或中途被掐断，稍后重试即可；一直这样的话，换个网络，或核对中转令牌和 Worker 地址有没有填错。\n到点的主动消息推送不走这条路，不受影响。`
+        : `主动消息 2.0 的${phase}请求等太久，超时了${where}。多半是当前网络到 Cloudflare 很慢或中途被掐断，稍后重试即可；一直这样的话，换个网络，或者照设置面板里 Worker 地址下面的「直连教程」配一下。\n到点的主动消息推送不走这条路，不受影响。`,
     };
   }
 
   if (looksLikeOfflineError(raw, name)) {
     return {
       kind: '网络失败',
-      message: `连不上你的 Worker${where}，${phase}没能完成。\n这一步是这台设备直接去连 Cloudflare，常见原因有三个：当前网络到 Cloudflare 不通（换个网络，或者照设置面板里 Worker 地址下面的「直连教程」配一下）、Worker 地址填错了、Worker 已经被删掉了。\n到点的主动消息推送是 Cloudflare 直接发给设备的，不走这条路，所以照常收得到。`,
+      message: viaRelay
+        ? `连不上你的 Worker${where}，${phase}没能完成。\n这次请求是经二改配置的中转${relayWhere}转给你的 Worker，并不是这台设备直连 Cloudflare。常见原因有三个：当前网络连不上中转服务器（换个网络，或确认这台设备能访问中转域名${relayWhere}）、中转令牌或 Worker 地址填错了、中转服务暂时不可用。\n到点的主动消息推送是 Cloudflare 直接发给设备的，不走这条路，所以照常收得到。`
+        : `连不上你的 Worker${where}，${phase}没能完成。\n这一步是这台设备直接去连 Cloudflare，常见原因有三个：当前网络到 Cloudflare 不通（换个网络，或者照设置面板里 Worker 地址下面的「直连教程」配一下）、Worker 地址填错了、Worker 已经被删掉了。\n到点的主动消息推送是 Cloudflare 直接发给设备的，不走这条路，所以照常收得到。`,
     };
   }
 

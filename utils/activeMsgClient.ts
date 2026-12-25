@@ -70,7 +70,8 @@ import {
 } from './amsgLimits';
 import { AMSG_CHAT_PRESENCE_KEY, AmsgChatPresence } from './amsgChatPresence';
 import {
-  AmsgDiagnosticsProbe, AmsgFailKind, type AmsgTickReportResult, describeAmsgFetchFailure, parseAmsgDebugReport,
+  AmsgDiagnosticsProbe, AmsgFailKind, type AmsgFetchFailureContext, type AmsgTickReportResult,
+  describeAmsgFetchFailure, parseAmsgDebugReport, readWorkerHost,
 } from './amsgDiagnostics';
 import { parseAmsgTickReport } from './amsgTickReport';
 import { getInstantChatPending, isInstantChatSendInFlight } from './instantChatPending';
@@ -540,14 +541,29 @@ const resolveInitFailKind = (status: number): AmsgFailKind => {
  * 错了也只是那句话里少个域名。凡是走 ensureWorkerReady 的路径都会先更新它。
  */
 let lastKnownWorkerUrl = '';
+/** 最近一次配置实际走的是不是二改中转，给没有 config 的报错路径也算得出真实链路。 */
+let lastKnownRelayContext: AmsgFetchFailureContext = {};
 
-const normalizeActiveMsgApiError = (error: unknown, phase: string, workerUrl?: string | null) => {
+/** 按这次配置算出实际请求链路（直连 / 经二改中转），供报错文案如实说明。 */
+const relayFailureContext = (config: ActiveMsg2GlobalConfig): AmsgFetchFailureContext => {
+  const direct = (config.workerUrl || '').trim().replace(/\/+$/, '');
+  const fetchBase = resolveWorkerFetchBase(config.workerUrl, config.useRelay, config.relayToken);
+  if (!direct || fetchBase === direct) return {};
+  return { viaRelay: true, relayHost: readWorkerHost(fetchBase) };
+};
+
+const normalizeActiveMsgApiError = (
+  error: unknown,
+  phase: string,
+  workerUrl?: string | null,
+  context?: AmsgFetchFailureContext,
+) => {
   // 内层（如 fetchWithAuthRaw）已经翻过人话并挂好失败代号时直接透传：再跑一遍会把中文提示当未知错误套娃，
   // 还会因为 message 不再含原始英文特征（如 Failed to fetch）而把「网络失败」冲成「其他」。
   if (error instanceof Error && typeof (error as unknown as Record<string, unknown>)[FAIL_KIND_PROP] === 'string') {
     return error;
   }
-  const described = describeAmsgFetchFailure(error, phase, workerUrl || lastKnownWorkerUrl);
+  const described = describeAmsgFetchFailure(error, phase, workerUrl || lastKnownWorkerUrl, context ?? lastKnownRelayContext);
   // 尽量沿用原来那个异常对象（调用方可能还看它别的字段），只把给人看的那句话换掉。
   // DOMException（超时 / 取消）的 message 是只读的，硬改会在严格模式下抛 TypeError，把「等太久」吞成一句看不懂的报错。
   const normalized = error instanceof Error && !(typeof DOMException !== 'undefined' && error instanceof DOMException)
@@ -560,6 +576,7 @@ const ensureGlobalReady = async (): Promise<ActiveMsg2GlobalConfig> => {
   const userId = await ActiveMsgStore.ensureUserId();
   const config = await ActiveMsgStore.getGlobalConfig();
   if (config.workerUrl?.trim()) lastKnownWorkerUrl = config.workerUrl;
+  lastKnownRelayContext = relayFailureContext(config);
   return { ...config, userId };
 };
 
@@ -2596,7 +2613,7 @@ const fetchWithAuthRaw = async (
     status = response.status;
     return { status, body: await safeResponseJson(response) };
   } catch (error) {
-    const normalized = normalizeActiveMsgApiError(error, phase, config.workerUrl);
+    const normalized = normalizeActiveMsgApiError(error, phase, config.workerUrl, relayFailureContext(config));
     // 响应体读不成 JSON 时（平台回的 HTML 错误页）状态码只剩这一处还知道，挂在错误上交给要分辨它的调用方。
     if (status !== undefined) (normalized as unknown as Record<string, unknown>)[HTTP_STATUS_PROP] = status;
     throw normalized;

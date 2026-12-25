@@ -9,6 +9,8 @@ import { detectDeploymentSource, type DeploymentSource } from './deploymentSourc
 
 // 个人自建中转（原官方 amsg-relay.friedsully.com 拒绝二改 APK）
 export const AMSG_RELAY_BASE = 'https://amsg.20260513ghost.top/t';
+/** 二改自行配置的中转域名，设置面板与报错文案标注实际链路用。 */
+export const AMSG_RELAY_HOST = new URL(AMSG_RELAY_BASE).hostname;
 
 // 只有官方渠道（官方网址、签名校验过的官方 APK）能用官方中转：二改版本里改过的主动消息逻辑
 // 可能产生未经认证的流量，会被当成滥用。判定复用首页二改提醒那套。本地开发（localhost）也算不上官方，

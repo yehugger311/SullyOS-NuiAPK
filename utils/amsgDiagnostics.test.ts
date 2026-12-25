@@ -76,6 +76,37 @@ describe('describeAmsgFetchFailure — 把 fetch 异常翻成人话', () => {
     expect(message).not.toBe('Failed to fetch');
   });
 
+  it('走二改中转时说清实际链路，不再误导成直连 Cloudflare / 直连教程', () => {
+    const relayCtx = { viaRelay: true, relayHost: 'amsg.20260513ghost.top' };
+    const offline = describeAmsgFetchFailure(
+      Object.assign(new TypeError('Failed to fetch'), { name: 'TypeError' }),
+      '体检',
+      WORKER_URL,
+      relayCtx,
+    );
+    expect(offline.kind).toBe('网络失败');
+    expect(offline.message).toContain('二改配置的中转');
+    expect(offline.message).toContain('amsg.20260513ghost.top');
+    expect(offline.message).toContain('amsg.example.workers.dev');
+    expect(offline.message).not.toContain('直连教程');
+    expect(offline.message).not.toContain('直接去连 Cloudflare');
+    expect(offline.message).toContain('推送');
+    expect(offline.message).toMatch(/不走这条路|不受影响|照常收得到/);
+
+    const timeout = describeAmsgFetchFailure(
+      Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }),
+      '体检',
+      WORKER_URL,
+      relayCtx,
+    );
+    expect(timeout.kind).toBe('网络失败');
+    expect(timeout.message).toContain('二改配置的中转');
+    expect(timeout.message).toContain('amsg.20260513ghost.top');
+    expect(timeout.message).not.toContain('直连教程');
+    expect(timeout.message).not.toContain('直接去连 Cloudflare');
+    expect(timeout.message).toContain('不受影响');
+  });
+
   it('Safari 的 Load failed 和旧 Firefox 的 NetworkError 同样认得出来', () => {
     const safari = describeAmsgFetchFailure(new TypeError('Load failed'), '读取任务列表', WORKER_URL);
     const firefox = describeAmsgFetchFailure(
