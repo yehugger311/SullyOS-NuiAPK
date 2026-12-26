@@ -1,5 +1,7 @@
 import TurnRevisionPanel, { Bubble, type TurnRevisionControls } from './TurnRevisionPanel';
 import { useLocalBackHandler } from '../../hooks/useLocalBackHandler';
+import { useOS } from '../../context/OSContext';
+import ApiConnectionPicker, { type ApiTriple } from '../os/ApiConnectionPicker';
 export type CalibrationTab = 'memory' | 'format' | 'reroll';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -91,6 +93,7 @@ const MemoryRepairPortal: React.FC<MemoryRepairPortalProps> = ({
     assistantReply,
     onClose,
 }) => {
+    const os = useOS();
     const [tab, setTab] = useState(initialTab);
     const [saving, setSaving] = useState(false);
     const roomChibi = useBlobRefUrl(char.sprites?.chibi);
@@ -401,7 +404,8 @@ const MemoryRepairPortal: React.FC<MemoryRepairPortalProps> = ({
                     color: #eee5fb; border: 1px solid rgba(255,255,255,.1); background: rgba(14,13,22,.58); backdrop-filter: blur(18px);
                 }
                 .memory-settings {
-                    position: fixed; right: 16px; top: 64px; z-index: 12; width: 230px; padding: 14px;
+                    position: fixed; right: 16px; top: 64px; z-index: 12; width: 296px; padding: 14px;
+                    max-height: calc(100vh - 90px); overflow-y: auto;
                     border: 1px solid rgba(255,255,255,.1); border-radius: 16px; background: rgba(23,20,34,.94);
                     box-shadow: 0 18px 54px rgba(0,0,0,.4); font: 13px/1.5 ui-sans-serif, system-ui;
                 }
@@ -494,6 +498,20 @@ const MemoryRepairPortal: React.FC<MemoryRepairPortalProps> = ({
                             <span className={`block w-4 h-4 rounded-full bg-white transition-transform ${skipAnimation ? 'translate-x-4' : ''}`} />
                         </span>
                     </button>
+                    {/* 个人二改：对话校准专用 API，右上角设置面板里选；未设置时跟随主 API */}
+                    <div className="mt-3 pt-3 border-t border-white/10">
+                        <b className="block text-white/90 mb-1">校准专用 API</b>
+                        <span className="text-white/45 text-[11px] block mb-2">记忆修补 / 修复格式 / 重新生成都走这里；不设默认主 API。</span>
+                        <ApiConnectionPicker
+                            tone="dark"
+                            compact
+                            hint={null}
+                            value={(os?.apiConfig?.calibrationApi as ApiTriple | undefined) ?? null}
+                            followLabel="默认主 API"
+                            followSub={os?.apiConfig?.model ? `${os.apiConfig.model} · ${(os.apiConfig.baseUrl || '').replace(/^https?:\/\//, '').split('/')[0]}` : undefined}
+                            onChange={(next: ApiTriple | null) => os?.updateApiConfig?.({ calibrationApi: next ? { ...next } : undefined })}
+                        />
+                    </div>
                 </div>
             )}
 

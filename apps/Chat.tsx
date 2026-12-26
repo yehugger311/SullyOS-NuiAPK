@@ -533,6 +533,8 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
     // Personal fork: 日程生成 / 意识流刷新走「情绪副 API」，未配置时由 resolveAuxiliaryApi 回退主 API。
     // 与情绪评估共用同一个副 API 端点，但日程本身不触发情绪评估。
     const scheduleApi = useMemo(() => resolveAuxiliaryApi(apiConfig.emotionApi, apiConfig, apiPresets), [apiConfig.emotionApi, apiConfig, apiPresets]);
+    // 个人二改：对话校准（记忆修补 / 修复格式 / 重新生成）专用 API，未配置回退主 API。
+    const calibrationApi = useMemo(() => resolveAuxiliaryApi(apiConfig.calibrationApi, apiConfig, apiPresets), [apiConfig.calibrationApi, apiConfig, apiPresets]);
     const { day:charDateKey, current:todaySchedule } = useTodaySchedule(char,
         activeApp === AppID.Chat || !!homePhone, !scheduleEnabled, profileOpen || modalType === 'schedule');
     const scheduleData = todaySchedule?.schedule ?? null;
@@ -5472,7 +5474,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                     initialTab={calibrationTab}
                     canRevise={canReroll && !instantChatPending && !isSummarizing}
                     onPreview={(mode, guidance, signal, targetIds) => previewTurnRevision({
-                        char, apiConfig, scene: 'chat.private', userProfile, groups, emojis: aiVisibleEmojis, categories: visibleCategories,
+                        char, apiConfig: calibrationApi, scene: 'chat.private', userProfile, groups, emojis: aiVisibleEmojis, categories: visibleCategories,
                         realtimeConfig, musicSnapshot: loadMusicPlaybackSnapshot() ?? undefined, homePhoneContext: homePhone?.getContext?.(),
                         translationConfig: { enabled: translationEnabled, sourceLang: translateSourceLang, targetLang: translateTargetLang },
                         htmlMode: { enabled: !!char.htmlModeEnabled, customPrompt: char.htmlModeCustomPrompt },
@@ -5482,7 +5484,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                     inline={!!homePhone}
                     char={char}
                     user={userProfile}
-                    apiConfig={apiConfig}
+                    apiConfig={calibrationApi}
                     embeddingConfig={memoryPalaceConfig.embedding}
                     remoteVectorConfig={remoteVectorConfig}
                     sinceTs={memoryRepairRound.sinceTs}

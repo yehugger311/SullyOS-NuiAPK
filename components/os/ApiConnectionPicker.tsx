@@ -16,6 +16,11 @@
 import React from 'react';
 import { useOS } from '../../context/OSContext';
 import { deriveStations, stationKey } from '../../utils/apiStations';
+import { fetchLlm } from '../../utils/anthropicApi';
+import { normalizeApiBaseUrl } from '../../utils/apiConfigNormalize';
+import { llmApiType, normalizeLlmBaseUrl } from '../../utils/llmEndpoint';
+import { extractModelIds } from '../../utils/modelList';
+import { safeResponseJson } from '../../utils/safeApi';
 import GlassSelect from './GlassSelect';
 
 export interface ApiTriple {
@@ -36,23 +41,40 @@ interface ApiConnectionPickerProps {
     tone?: 'light' | 'dark';
     /** 底部指路小字，默认提示去系统设置管理站点；传 null 隐藏 */
     hint?: string | null;
+    /** 允许从当前选中站点实时拉取 /models 模型列表（默认开；主动消息 / 对话校准等副 API 需要） */
+    allowFetchModels?: boolean;
 }
 
 const FOLLOW = '__follow__';
+const LIVE_MODEL_PREFIX = '__live__:';
 
 const ApiConnectionPicker: React.FC<ApiConnectionPickerProps> = ({
-    value, onChange, followLabel, followSub, compact, hint, tone = 'light',
+    value, onChange, followLabel, followSub, compact, hint, tone = 'light', allowFetchModels = true,
 }) => {
     const dark = tone === 'dark';
     const labelClass = `text-[9px] font-bold uppercase tracking-widest pl-1 mb-1 block ${dark ? 'text-indigo-200/55' : 'text-slate-400'}`;
     const { apiPresets } = useOS();
     const stations = React.useMemo(() => deriveStations(apiPresets), [apiPresets]);
+    // 实时拉取的模型列表，按站点 key 缓存；与预设模型合并去重（预设优先）
+    const [fetchedModels, setFetchedModels] = React.useState<Record<string, string[]>>({});
+    const [fetching, setFetching] = React.useState(false);
+    const [fetchMsg, setFetchMsg] = React.useState('');
 
     const hasValue = !!value?.baseUrl;
     const activeKey = hasValue ? stationKey(value!.baseUrl, value!.apiKey) : '';
     const activeStation = hasValue ? stations.find(s => s.key === activeKey) : undefined;
     // 手填遗留：有值但不属于任何站点
     const isLegacy = hasValue && !activeStation;
+
+    const activeModels = React.useMemo(() => {
+        if (!activeStation) return [];
+        const presetModels = activeStation.models;
+        const known = new Set(presetModels.map(m => m.model));
+        const live = (fetchedModels[activeStation.key] || [])
+            .filter(m => !known.has(m))
+            .map(m => ({ presetId: LIVE_MODEL_PREFIX + m, model: m, label: m, stream: false, temperature: 0.85 }));
+        return [...presetModels, ...live];
+    }, [activeStation, fetchedModels]);
 
     const stationOptions = [
         ...(followLabel ? [{ value: FOLLOW, label: followLabel, sub: followSub }] : []),
@@ -65,14 +87,39 @@ const ApiConnectionPicker: React.FC<ApiConnectionPickerProps> = ({
         if (!st || st.models.length === 0) return;
         // 换站时尽量保住同名模型，否则用站内第一个
         const m = st.models.find(x => x.model === value?.model) || st.models[0];
+        setFetchMsg('');
         onChange({ baseUrl: st.baseUrl, apiKey: st.apiKey, model: m.model });
     };
 
     const pickModel = (presetId: string) => {
-        if (!activeStation) return;
-        const m = activeStation.models.find(x => x.presetId === presetId);
+        const m = activeModels.find(x => x.presetId === presetId);
         if (!m) return;
-        onChange({ baseUrl: activeStation.baseUrl, apiKey: activeStation.apiKey, model: m.model });
+        onChange({ baseUrl: activeStation!.baseUrl, apiKey: activeStation!.apiKey, model: m.model });
+    };
+
+    const fetchModelsForStation = async () => {
+        if (!activeStation || fetching) return;
+        const base = normalizeLlmBaseUrl(
+            normalizeApiBaseUrl(activeStation.baseUrl),
+            llmApiType({ baseUrl: activeStation.baseUrl }),
+        );
+        if (!base) { setFetchMsg('站点地址不合法'); return; }
+        setFetching(true);
+        setFetchMsg('');
+        try {
+            const res = await fetchLlm(`${base}/models`, {
+                __sullySettingsModelBase: base,
+                headers: { Authorization: `Bearer ${activeStation.apiKey.trim() || 'sk-none'}` },
+            });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const list = extractModelIds(await safeResponseJson(res));
+            setFetchedModels(prev => ({ ...prev, [activeStation.key]: list }));
+            setFetchMsg(list.length ? `已拉取 ${list.length} 个模型` : '该站未返回模型列表');
+        } catch (err) {
+            setFetchMsg(`拉取失败：${err instanceof Error ? err.message : '请检查站点'}`);
+        } finally {
+            setFetching(false);
+        }
     };
 
     const stationValue = !hasValue ? (followLabel ? FOLLOW : '') : (activeStation?.key || '');
@@ -91,18 +138,35 @@ const ApiConnectionPicker: React.FC<ApiConnectionPickerProps> = ({
                 />
             </div>
             <div>
-                <label className={labelClass}>模型</label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className={`${labelClass} !mb-0`}>模型</label>
+                    {allowFetchModels && activeStation && (
+                        <button
+                            type="button"
+                            disabled={fetching}
+                            onClick={fetchModelsForStation}
+                            className={`text-[10px] font-semibold disabled:opacity-50 ${dark ? 'text-indigo-200/70 hover:text-indigo-100' : 'text-blue-500 hover:text-blue-700'}`}
+                        >
+                            {fetching ? '拉取中…' : '拉取模型'}
+                        </button>
+                    )}
+                </div>
                 <GlassSelect
                     compact={compact}
                     tone={tone}
                     disabled={!activeStation}
-                    value={activeStation?.models.find(m => m.model === value?.model)?.presetId || ''}
+                    value={activeModels.find(m => m.model === value?.model)?.presetId || ''}
                     placeholder={isLegacy ? (value?.model || '—') : '— 选择模型 —'}
-                    options={(activeStation?.models || []).map(m => ({
+                    options={activeModels.map(m => ({
                         value: m.presetId, label: m.label, sub: m.label !== m.model ? m.model : undefined,
                     }))}
                     onChange={pickModel}
                 />
+                {fetchMsg && (
+                    <p className={`text-[10px] leading-relaxed px-1 mt-1 ${dark ? 'text-indigo-200/60' : 'text-slate-400'}`}>
+                        {fetchMsg}
+                    </p>
+                )}
             </div>
             {isLegacy && (
                 <p className={`text-[10px] leading-relaxed px-1 ${dark ? 'text-amber-300/70' : 'text-amber-500/90'}`}>

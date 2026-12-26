@@ -39,6 +39,11 @@ export const CHAT_GEN_EVENTS = {
      * （真实用户反馈）。OSContext 监听本事件弹 toast（每角色带冷却），detail.reason 带人话原因。
      */
     emotionFailed: 'chat-gen-emotion-failed',
+    /**
+     * 栖居物品/补给发生真实变动（搭车情绪评估落地，按天+类型+名称幂等去重后仍有变化）。
+     * OSContext 监听本事件弹轻量 toast，detail.summary 带人话变动摘要（如「买了牛奶、补充了纸巾」）。
+     */
+    homeUpdated: 'chat-gen-home-updated',
 } as const;
 
 export interface ChatGenDetail {
@@ -47,6 +52,8 @@ export interface ChatGenDetail {
     charName: string;
     /** emotionFailed 专用：失败原因（人话，可直接展示给用户） */
     reason?: string;
+    /** homeUpdated 专用：这次栖居变动的人话摘要（可直接展示给用户） */
+    summary?: string;
     /**
      * 这一条最长挂多久（毫秒）。只有全局横幅读它，用来给「结束信号没来」兜底。
      * 不给就用横幅自己那一档默认值。

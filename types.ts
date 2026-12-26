@@ -535,6 +535,8 @@ export interface APIConfig {
   emotionApi?: DialogueApiConfig;
   /** 心象手动翻译专用；全局共用，未配置时回退主对话 API。 */
   thinkingTranslationApi?: DialogueApiConfig;
+  /** 对话校准（记忆修补 / 修复格式 / 重新生成）专用；全局共用，未配置时回退主对话 API。 */
+  calibrationApi?: DialogueApiConfig;
   minimaxApiKey?: string;
   minimaxGroupId?: string;
   // 'domestic' → https://api.minimaxi.com (国内站)
@@ -4275,6 +4277,9 @@ export interface CharacterProfile {
     /** 家园演绎完成后是否也修订当天日程（默认 false） */
     worldAffectsSchedule?: boolean;
   };
+
+  /** 个人二改：栖居搭车情绪评估每轮从对话同步生活事件（独立开关，不绑日程开关；默认关闭） */
+  homeLiveSync?: boolean;
 
   /**
    * HTML 模块模式（per-character）。

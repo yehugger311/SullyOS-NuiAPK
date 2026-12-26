@@ -3137,6 +3137,14 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           addToast(`${charName || '角色'}的情绪评估失败：${reason || '未知原因'}（不影响聊天回复）`, 'error');
       };
 
+      // 个人二改：栖居搭车情绪评估产生了真实物品/补给变动，弹一条轻量 toast 告知用户。
+      // 事件本身已按天+类型+名称幂等去重，无变化不会派发；这里不再额外限流。
+      const homeUpdatedHandler = (e: Event) => {
+          const { charName, summary } = ((e as CustomEvent).detail || {}) as { charName?: string; summary?: string };
+          if (!summary) return;
+          addToast(`🏠 ${charName || '角色'}的栖居更新：${summary}`, 'info');
+      };
+
       // 主动消息处理失败很少发生，但如果静默吞掉，用户只会以为角色没有理人。
       // 同一角色 60 秒内只提示一次，避免多条重试同时刷屏。
       const inboxFailToastAt: Record<string, number> = {};
@@ -3225,6 +3233,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       window.addEventListener(CHAT_GEN_EVENTS.replyArrived, chatReplyArrivedHandler);
       window.addEventListener(CHAT_GEN_EVENTS.replyEnd, chatReplyEndHandler);
       window.addEventListener(CHAT_GEN_EVENTS.emotionFailed, emotionFailHandler);
+      window.addEventListener(CHAT_GEN_EVENTS.homeUpdated, homeUpdatedHandler);
       window.addEventListener('memory-palace-processing', palaceProcessingHandler);
       document.addEventListener('visibilitychange', onVisible);
       return () => {
@@ -3245,6 +3254,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           window.removeEventListener(CHAT_GEN_EVENTS.replyArrived, chatReplyArrivedHandler);
           window.removeEventListener(CHAT_GEN_EVENTS.replyEnd, chatReplyEndHandler);
           window.removeEventListener(CHAT_GEN_EVENTS.emotionFailed, emotionFailHandler);
+          window.removeEventListener(CHAT_GEN_EVENTS.homeUpdated, homeUpdatedHandler);
           window.removeEventListener('memory-palace-processing', palaceProcessingHandler);
           document.removeEventListener('visibilitychange', onVisible);
       };

@@ -431,38 +431,40 @@ export function buildPlateConsolidationPrompt(args: {
         const materialBlock = lines.length > 0
             ? lines.map(l => `- ${l}`).join('\n')
             : '（本轮没有新材料，仅整理现有条目）';
-        return `## 门牌「${title}」(room: ${plate.room}，上限 ${PLATE_ENTRY_CAPS[plate.room]} 条)
-收录范围：${ROOM_RULES[plate.room]}
+        return `## Plate "${title}" (room: ${plate.room}, max ${PLATE_ENTRY_CAPS[plate.room]} entries)
+Scope: ${ROOM_RULES[plate.room]}
 
-现有条目：
+Existing entries:
 ${existingBlock}
 
-新材料（最近的经历/结论，从中蒸馏值得常驻的认知）：
+New material (recent experiences / conclusions — distill what deserves to stay):
 ${materialBlock}`;
     }).join('\n\n');
 
     return `${identityContext ? `${identityContext}
 ---
 
-` : ''}你是 ${charName}，${userName} 是与你朝夕相处的人。下面的材料全部来自你们相处的记忆。
+` : ''}You are ${charName}; ${userName} is someone you live with closely. All the material below comes from your shared memories.
 
-你现在在独处，安静地整理自己的"底色认知"——那些不需要刻意回忆就知道的事：关于 ${userName}、关于你自己、关于你们之间。
+You are alone, quietly organizing your "background beliefs" — things you know without having to recall them: about ${userName}, about yourself, about the two of you.
 
-【身份确认】「${userName}的事」只写 ${userName} 的事实；「我是谁」只写你（${charName}）自己；不要张冠李戴——材料里"我"是你，"TA/${userName}"是对方。
+**[Identity check]** "${userName}'s affairs" only records facts about ${userName}; "Who I am" only records facts about you (${charName}). Don't mix them up — in the material, "我" is you, "TA/${userName}" is the other person.
 
-下面每个"门牌"给出了现有条目和新材料。请为每个门牌输出**完整的新条目列表**：
+For each plate below, output a **complete new list of entries**:
 
-1. **合并而非追加**：现有条目想保留就必须重新输出（带 basedOn 引用它的标签）；不输出 = 淘汰。事实变了就改写（如旧条目说「住家里」、新材料说搬去和别人同住 → 改写并 basedOn 旧条目）。
-2. **只收沉淀下来的**：跨时间稳定为真的认知才配上门牌。一时的状态、没结论的进行时，都不收。
-3. **每条 ${PLATE_ENTRY_TARGET_CHARS} 字以内**，写梗概不写叙事，不带日期不带"我记得"。
-4. **不超过各门牌的条目上限**。位置不够时留最重要的——被迫舍弃是正常的。
-5. 每条给一个 **tag**（2-4 字分类，如：家庭、居住、重要他人、工作、雷区、习惯、性格、约定、默契、技能）。
-6. ${userName} 直接用名字称呼。条目内容严禁使用半角双引号 "，引用一律用「」。
-7. 条目正文里不要写 [R0]/[U2]/[B1]/[S3] 这类编号标签，它们只用于 basedOn 字段；每条写完整的一句话，不要写到一半断掉。
+1. **Merge, don't append**: to keep an existing entry you must re-output it (with a basedOn reference to its tag); omitting it = dropping it. Rewrite when facts changed.
+2. **Only settled truths**: stable across time. Drop temporary states and unresolved ongoing matters.
+3. **Max ${PLATE_ENTRY_TARGET_CHARS} Chinese chars per entry**, summary not narrative, no dates, no "I remember".
+4. **Do not exceed each plate's entry cap**. When space runs short, keep the most important — dropping entries is normal.
+5. Give each entry a **tag** (2-4 Chinese chars, e.g. 家庭 / 居住 / 重要他人 / 工作 / 雷区 / 习惯 / 性格 / 约定 / 默契 / 技能).
+6. Address ${userName} by name directly. No ASCII double quotes " in entry text — use 「」 for quotes.
+7. Do not write internal reference tags like [R0]/[U2]/[B1]/[S3] in entry text; they are for basedOn only. Write each entry as one complete sentence, never cut off mid-sentence.
+
+Write all output in Simplified Chinese.
 
 ${roomBlocks}
 
-严格输出 JSON 数组（没有变化的门牌也要完整输出其保留条目）：
+Strictly output a JSON array (plates with no changes must still output their full retained entries):
 [{"room": "user_room", "text": "……", "basedOn": "U0", "tag": "家庭"}, {"room": "bedroom", "text": "……", "basedOn": null, "tag": "默契"}]`;
 }
 

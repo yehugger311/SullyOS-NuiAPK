@@ -15,7 +15,6 @@ import {
     CharHomeProfile, HomeRoom, HomeItem, HomeSupply,
 } from '../types';
 import { extractCompleteContent, safeResponseJson } from './safeApi';
-import { MIN_FIXED_OUTPUT_TOKENS } from './outputLimit';
 import { resilientFetch } from './resilientFetch';
 import { DB } from './db';
 import { getLocalDateKey, parseLocalDateKey } from './localDate';
@@ -183,12 +182,13 @@ async function callJsonLLM(config: APIConfig, system: string, user: string): Pro
                 { role: 'user', content: user },
             ],
             temperature: 0.9,
-            max_tokens: MIN_FIXED_OUTPUT_TOKENS,
+            // 个人二改：不写死 max_tokens，避免带思考的模型把固定额度吃在思考上、正文为空报「输出上限」。
+            // 由服务端按自身上限出，跟门牌整理（efd83458）一致。
         }),
     }, { timeoutMs: 120_000, retries: 1 });
     if (!response.ok) throw new Error(`LLM ${response.status}`);
-    const data = await safeResponseJson(response, undefined, { fixedOutputLimit: true });
-    return extractJson(extractCompleteContent(data, true));
+    const data = await safeResponseJson(response);
+    return extractJson(extractCompleteContent(data));
 }
 
 // ---------- 钱包生成 ----------

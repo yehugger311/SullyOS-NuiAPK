@@ -186,29 +186,30 @@ async function callCompressionLLM(
         : `\n## 关于这件事的零散记忆碎片：\n`;
     const sarMemoryBoundary = buildSARMemoryBoundaryInstruction(`${oldSummaryContent || ''}\n${livesText}`);
 
-    const systemPrompt = `你是 ${charName}。下面这些记忆都属于一件事：「${box.name}」。
-请把它们整合成一段连贯的、第一人称（「我」）的回忆。
+    const systemPrompt = `You are ${charName}. The memories below all belong to one event: "${box.name}".
+Merge them into one coherent, first-person ("我") recollection.
+Write all output in Simplified Chinese.
 
-**要求（严格遵守）**：
-1. **第一人称**（用「我」），从 ${charName} 的视角写。${userLabel} 用名字直接称呼。
-2. **字数目标 ${EVENT_BOX_SUMMARY_TARGET_MIN_CHARS}-${EVENT_BOX_SUMMARY_TARGET_MAX_CHARS} 字**。紧凑、务实、不口水；事实较多时允许超出，不能为了凑字数省略事实或截断句子。
-3. **只保留关键信息**：具体人物、动作、对象、场景、转折、情绪。**去掉所有语气填充、修辞铺陈、重复感慨**（如「真是的」、「怎么说呢」、「不过话说回来」等）。事实先行。
-4. **带时间点但不冗余**：每件事标一次日期就够（「3 月 20 日…4 月 5 日…」），不要每句都重复时间。
-5. **连贯但简洁**：不套「起因/经过/结果」模板，但要让读者能按顺序看懂事情怎么发展的。
-6. **覆盖所有关键词**（这是给向量检索用的）—— 每条新增的旧记忆里出现过的具体名词、地点、人物必须在 content 里出现一次。
-7. **content 字符串内严禁使用半角双引号 \`"\`**。要引用人物原话、书名、外号、术语，一律用中文方角引号「」、《》或单引号 \`'\`。否则会破坏外层 JSON 解析、整批记忆白丢。
+**Rules (strict)**:
+1. **First person** ("我"), from ${charName}'s perspective. Address ${userLabel} directly by name.
+2. **Length target ${EVENT_BOX_SUMMARY_TARGET_MIN_CHARS}-${EVENT_BOX_SUMMARY_TARGET_MAX_CHARS} Chinese chars**. Tight, factual, no filler; may exceed if many facts, never omit facts or cut a sentence short to hit the target.
+3. **Keep only key info**: concrete people, actions, objects, scenes, turns, emotions. **Strip all filler, rhetoric, repeated sentiment** (e.g. "真是的", "怎么说呢"). Facts first.
+4. **Mark time once per event**, not every sentence.
+5. **Coherent but concise**: no "cause/process/result" template, but readable in chronological order.
+6. **Cover all keywords** (for vector search): every concrete noun, place, and person from each source memory must appear once in content.
+7. **Never use ASCII double quotes \`"\` inside the content string**. For quotes, titles, nicknames, or terms use 「」、《》 or single quotes \`'\`. Otherwise outer JSON parsing breaks and the whole batch is lost.
 ${sarMemoryBoundary ? `\n${sarMemoryBoundary}` : ''}
 
-附带输出 metadata：
-- name：5-12 字的精炼盒名
-- tags：5-10 个具体的搜索 tag（具体名词）
-- room：${VALID_ROOMS.join(' / ')}
-- importance：1-10
-- mood：happy / sad / angry / anxious / tender / excited / peaceful / confused / hurt / grateful / nostalgic / neutral
+Also output metadata:
+- name: concise box name, 5-12 Chinese chars
+- tags: 5-10 concrete search tags (nouns)
+- room: ${VALID_ROOMS.join(' / ')}
+- importance: 1-10
+- mood: happy / sad / angry / anxious / tender / excited / peaceful / confused / hurt / grateful / nostalgic / neutral
 
-严格 JSON，不要 markdown 包裹（content 里的引用一律用「」/《》/'，不要用 "）：
+Strict JSON, no markdown wrapper (use 「」/《》/' inside content, never "):
 {
-  "content": "（紧凑的第一人称回忆，${EVENT_BOX_SUMMARY_TARGET_MIN_CHARS}-${EVENT_BOX_SUMMARY_TARGET_MAX_CHARS}字）",
+  "content": "（compact first-person recollection, ${EVENT_BOX_SUMMARY_TARGET_MIN_CHARS}-${EVENT_BOX_SUMMARY_TARGET_MAX_CHARS} Chinese chars）",
   "name": "...",
   "tags": ["...", "..."],
   "room": "...",
@@ -312,9 +313,10 @@ async function recompressSummary(
     charName: string,
     charId: string,
 ): Promise<string | null> {
-    const systemPrompt = `你是 ${charName}。下面这段第一人称回忆写得太长了。请在**不丢关键信息**（具体人物、地点、事件、转折、情绪）的前提下，把它压缩到 ${targetMaxChars} 字以内。
-要求：保持第一人称（「我」）、连贯通顺；只删语气填充和重复铺陈，不删事实；引用一律用「」《》或单引号，不要用半角双引号。
-直接输出压缩后的回忆正文，不要解释、不要 JSON、不要 markdown 包裹。`;
+    const systemPrompt = `You are ${charName}. The first-person recollection below is too long. Compress it to within ${targetMaxChars} Chinese chars **without losing key facts** (concrete people, places, events, turns, emotions).
+Requirements: keep first person ("我") and coherence; cut only filler and repetition, never facts; use 「」《》 or single quotes for quotes, never ASCII double quotes.
+Output the compressed recollection text directly, no explanation, no JSON, no markdown wrapper.
+Write all output in Simplified Chinese.`;
     try {
         const data = await safeFetchJson(
             `${llmConfig.baseUrl.replace(/\/+$/, '')}/chat/completions`,

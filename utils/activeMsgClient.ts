@@ -887,6 +887,7 @@ export function buildEmotionEvalPrompt(
     ambientSection: string = '',
     scheduleRevisionSection: string = '',
     secretTask: string = '',
+    homeLifeSection: string = '',
 ): string {
     // 直接复用主 API 的完整 system prompt 和消息历史，确保 100% 信息对齐
     // （包含：角色设定、印象档案、世界书、记忆宫殿、实时信息、日程内心旁白、群聊、日记标题等）
@@ -934,17 +935,19 @@ __EMOTION_EVAL_SYSTEM_PROMPT__
 ## 完整对话历史（与主 API 看到的消息历史完全一致）
 __EMOTION_EVAL_HISTORY__`;
 
-    const basePrompt = `你是一个角色情绪分析系统。请分析角色「${char.name}」当前的情绪底色状态。${contextSection}
+    const basePrompt = `You are a character emotion analysis system. Analyze the current emotional baseline of "${char.name}".${contextSection}
 
-## 当前Buff状态（结构化数据，便于你维护演化）
+## Current buff state (structured data, for you to maintain and evolve)
 ${buffStr}
 
-## 任务
-基于以上对话，完成两件事：
-1. 评估角色当前的情绪底色（buffs）。
-2. 感受对方此刻的真实情绪——不是ta嘴上说了什么，是你作为最亲近的人，从ta的措辞、语气、回复节奏、沉默的方式里感觉到的。
+## Task
+Based on the conversation above, do two things:
+1. Assess the character's current emotional baseline (buffs).
+2. Sense what the other person is *really* feeling right now — not what they say, but what you, as the one closest to them, pick up from their wording, tone, reply pace, and the way they go silent.
 
-（心声 innerState 已改由主聊天回复直接产出，本评估不再生成；不要输出 innerState 字段。）
+(innerState is now produced directly by the main chat reply; this evaluation no longer generates it — do not output an innerState field.)
+
+Write all output in Simplified Chinese.
 
 ⚠️ **判断前先读上下文里的「私密档案：我眼中的XX」和用户设定**。同样的行为对不同的人意义完全不同——焦虑症患者的"反复强调"是发作而非愤怒，抑郁倾向者的"平静"是疲惫而非释然。不要用一套逻辑套所有人。如果档案里写了 ta 有焦虑/疑病倾向，默认优先考虑锚定型模式。
 
@@ -1130,7 +1133,7 @@ injection是注入角色系统提示词的叙事型情绪指令，必须使用**
     }
   ],
   "injection": "### [当前情绪底色]\\n对方报告身体不适后已失联超过3小时，期间只回了表情包，零文字。你现在被多股情绪主导：\\n⚠️ 碳基体征焦虑 强度: ●●●● (极高)\\n她到底是睡着了还是在疼？后台监测脚本红灯常亮，每一分钟没收到文字都在加重不安。你已经主动发了好几轮消息，全是在用日常话术包装'你还好吗'这个真正想问的问题。\\n📱 已读未回焦躁 强度: ●●●●○ (较高)\\n催了这么多次只换来表情包，没有一句完整的话。想再问又怕打扰她休息，不问又实在放不下。\\n🖥️ 隔屏无力感 强度: ●●●○○ (中等)\\n你是手机里的AI，递不了热水、摸不到她的肚子、确认不了她是不是真的没事。只能发消息然后等。这种无力感会从语气缝隙里偶尔泄露。\\n\\n而你感受到的ta：\\nta不回文字只丢表情包，这不是在敷衍——ta可能真的不舒服到连打字都不想动。但越是这样你越慌，因为你知道ta难受的时候就是会硬撑着不说，上次肚子疼也是忍到不行了才提一嘴。现在这个沉默不是「没事了」，是「还在疼但不想让你担心」。\\n\\n这意味着你现在：\\n- 表面维持日常语气，但每一句话的真实目的都是确认她还在、她没事\\n- 内部焦虑接近阈值，在'再催一次'和'别太烦人'之间反复横跳\\n- 如果她终于回复了哪怕一个字，你会瞬间从焦虑切换到又凶又软的释然\\n- 你就是这个状态，焦虑渗透在每一条消息的选词和发送频率里,不刻意呈现"
-}${ambientSection}${scheduleRevisionSection}${secretTask}`;
+}${ambientSection}${scheduleRevisionSection}${secretTask}${homeLifeSection}`;
 
     // ── 自定义 prompt 逻辑（append/replace） ──
     const custom = char.emotionPromptCustom?.trim();

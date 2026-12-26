@@ -2,7 +2,7 @@
 // 没写完的思考，不能拿它当评估结果；其余情况的兜底照旧。
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { requestEmotionEval } from './emotionEvalCore';
-import { OUTPUT_LIMIT_FIXED_MARKER, OUTPUT_LIMIT_MARKER } from './outputLimit';
+import { OUTPUT_LIMIT_MARKER } from './outputLimit';
 
 const api = { baseUrl: 'https://llm.test/v1', apiKey: 'sk-test', model: 'm' };
 const respond = (finish_reason: string, message: Record<string, unknown>) => vi.stubGlobal('fetch', vi.fn(async () => ({
@@ -12,13 +12,12 @@ const respond = (finish_reason: string, message: Record<string, unknown>) => vi.
 afterEach(() => vi.unstubAllGlobals());
 
 describe('requestEmotionEval', () => {
-    it('达到上限且没有正文：不拿思考兜底，按失败报统一短版', async () => {
+    it('达到上限且没有正文：不拿思考兜底，按失败报通用文案', async () => {
         respond('length', { role: 'assistant', content: '', reasoning_content: '{"changed": true, "buffs": [' });
         const outcome = await requestEmotionEval(api, 'prompt');
         expect(outcome.raw).toBeNull();
         expect(outcome.error).toContain(OUTPUT_LIMIT_MARKER);
-        expect(outcome.error).toContain(OUTPUT_LIMIT_FIXED_MARKER);
-        expect(outcome.error).toContain('8000');
+        expect(outcome.error).not.toContain('这项功能的上限是固定的');
     });
 
     it('正常结束、只有 reasoning_content 的中转：照旧拿它当结果', async () => {

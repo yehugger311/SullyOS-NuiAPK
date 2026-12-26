@@ -31,7 +31,7 @@ import { trackEvent } from '../utils/analytics';
 import { dailySupply, homeEventTime, homeToday, recordedInventory } from '../utils/homeDaily';
 import { recordHomeLifeEvent, replaceHome, restoreRemovedItem } from '../utils/homeOps';
 import {
-    ArrowLeft, Lightbulb, ArrowsClockwise, Sparkle, CaretDown, CaretUp, Warning, Timer, Plus,
+    ArrowLeft, Lightbulb, ArrowsClockwise, Sparkle, CaretDown, CaretUp, Warning, Timer, Plus, Trash,
 } from '@phosphor-icons/react';
 
 const CARD: React.CSSProperties = {
@@ -55,7 +55,7 @@ const BAR_COLOR: Record<HomeSupplyLevel, string> = {
 
 /** 距今天数：负=已过期 */
 const SmartHomeApp: React.FC = () => {
-    const { closeApp, openApp, setActiveCharacterId, characters, apiConfig, addToast } = useOS();
+    const { closeApp, openApp, setActiveCharacterId, characters, apiConfig, addToast, updateCharacter } = useOS();
     const {requestConfirm,confirmDialog} = useConfirmDialog({portal:true});
     // 两级导航：selId=null → 角色列表页；有值 → 该角色的住所详情页
     const [selId, setSelId] = useState<string | null>(null);
@@ -147,6 +147,25 @@ const SmartHomeApp: React.FC = () => {
             setGenerating(false);
         }
     }, [selChar, apiConfig, profile, reload, addToast]);
+
+    // 个人二改：删除当前生成的栖居档案（二次确认，防误触）
+    const handleDeleteHome = useCallback(async () => {
+        if (!selChar || !profile) return;
+        const ok = await requestConfirm({
+            title: `删除 ${selChar.name} 的栖居档案？`,
+            message: '会清空当前生成的房间、物品、补给与生活记录，之后需要重新建立住所档案。',
+            confirmText: '确认删除',
+            variant: 'danger',
+        });
+        if (!ok) return;
+        try {
+            await DB.deleteHomeProfile(selChar.id);
+            await reload();
+            addToast('已删除当前栖居档案', 'success');
+        } catch (e) {
+            addToast(e instanceof Error ? e.message : '删除失败', 'error');
+        }
+    }, [selChar, profile, requestConfirm, reload, addToast]);
 
     const homeDay = useLocalDateKey(residentTimeZone(selChar));
     const status = useMemo(() => profile && selChar ? homeToday(profile, selChar) : null, [profile, selChar, homeDay]);
@@ -263,8 +282,8 @@ const SmartHomeApp: React.FC = () => {
                 <button aria-expanded={open} onClick={() => setOpenRoomId(open ? null : room.id)} className="w-full px-4 py-3.5 flex items-center gap-3 text-left active:scale-[0.995] transition-transform">
                     <div className="w-10 h-10 rounded-xl bg-teal-50 border border-teal-100 flex items-center justify-center text-lg shrink-0">{room.icon || '🚪'}</div>
                     <div className="flex-1 min-w-0">
-                        <div className="text-sm font-bold text-slate-700 truncate">{room.name}</div>
-                        <div className="text-[10px] text-slate-400 truncate mt-0.5">{room.note || `${room.items.length} 件物品`}</div>
+                        <div className="text-sm font-bold text-slate-700 break-words leading-snug">{room.name}</div>
+                        <div className="text-[10px] text-slate-400 break-words leading-relaxed mt-0.5">{room.note || `${room.items.length} 件物品`}</div>
                     </div>
                     <span className="text-[10px] text-slate-400 tabular-nums shrink-0">{room.items.length} 件</span>
                     {open ? <CaretUp size={14} className="text-slate-300 shrink-0" /> : <CaretDown size={14} className="text-slate-300 shrink-0" />}
@@ -274,11 +293,11 @@ const SmartHomeApp: React.FC = () => {
                         {room.items.map(item => {
                             const d = item.expiryDate ? status!.daysUntil(item.expiryDate) : null;
                             return (
-                                <div key={item.id} className="px-4 py-2.5 flex items-center gap-3">
+                                <div key={item.id} className="px-4 py-2.5 flex items-start gap-3">
                                     <span className="text-base shrink-0 w-6 text-center">{item.icon || '📦'}</span>
                                     <div className="flex-1 min-w-0">
-                                        <div className="text-xs font-bold text-slate-600 truncate">{item.name}</div>
-                                        {item.note && <div className="text-[10px] text-slate-400 truncate mt-0.5">{item.note}</div>}
+                                        <div className="text-xs font-bold text-slate-600 break-words leading-snug">{item.name}</div>
+                                        {item.note && <div className="text-[10px] text-slate-400 break-words leading-relaxed mt-0.5">{item.note}</div>}
                                     </div>
                                     {d != null && (
                                         <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold shrink-0 ${d < 0 ? 'bg-rose-100 text-rose-500' : d <= 14 ? 'bg-amber-100 text-amber-600' : 'bg-slate-100 text-slate-400'}`}>
@@ -332,6 +351,9 @@ const SmartHomeApp: React.FC = () => {
                                     <Plus size={19} className="text-teal-500" weight="bold" />
                                 </button>
                                 <button onClick={() => setConfirmReroll(true)} disabled={generating} className="px-2 py-1.5 rounded-lg text-[10px] font-bold text-slate-400 hover:bg-black/5 disabled:opacity-40">重置</button>
+                                <button onClick={() => void handleDeleteHome()} disabled={generating} className="p-2 rounded-full active:scale-90 transition-transform hover:bg-rose-50 disabled:opacity-40" aria-label="删除当前栖居" title="删除当前生成的栖居档案">
+                                    <Trash size={17} className="text-rose-400" weight="bold" />
+                                </button>
                             </>
                         )}
                     </div>
@@ -389,6 +411,21 @@ const SmartHomeApp: React.FC = () => {
                             {profile.homeNote && <div className="text-[11px] text-slate-400 mt-1.5 leading-relaxed">{profile.homeNote}</div>}
                         </div>
 
+                        {/* 个人二改：栖居搭车情绪评估每轮更新（独立开关，不绑日程） */}
+                        {selChar && (
+                            <div className="rounded-2xl px-4 py-3 flex items-center justify-between gap-3" style={CARD}>
+                                <div className="min-w-0">
+                                    <div className="text-xs font-bold text-slate-700">对话自动更新栖居</div>
+                                    <div className="text-[10px] text-slate-400 leading-relaxed mt-0.5">搭情绪评估的车，每轮从对话同步买/补/用/丢的物品；不额外调用 API，不绑日程开关。</div>
+                                </div>
+                                <button type="button" role="switch" aria-checked={!!selChar.homeLiveSync} aria-label="对话自动更新栖居"
+                                    onClick={() => updateCharacter(selChar.id, { homeLiveSync: !selChar.homeLiveSync })}
+                                    className={`w-10 h-6 rounded-full p-1 shrink-0 transition-colors ${selChar.homeLiveSync ? 'bg-teal-500' : 'bg-slate-200'}`}>
+                                    <span className={`block w-4 h-4 rounded-full bg-white shadow-sm transition-transform ${selChar.homeLiveSync ? 'translate-x-4' : ''}`} />
+                                </button>
+                            </div>
+                        )}
+
                         <HomeChatReview key={profile.charId} profile={profile} refresh={reload} style={CARD} openSource={openSource}
                             review={item=>openEventEditor(item.action,item.name,'',item)} />
 
@@ -414,14 +451,14 @@ const SmartHomeApp: React.FC = () => {
                                         const meta = LEVEL_META[s.level];
                                         return (
                                             <div key={s.id} className="px-4 py-3">
-                                                <div className="flex items-center gap-3">
+                                                <div className="flex items-start gap-3">
                                                     <span className="text-base shrink-0 w-6 text-center">{s.icon || '📦'}</span>
                                                     <div className="flex-1 min-w-0">
-                                                        <div className="text-xs font-bold text-slate-600 truncate">{s.name}</div>
-                                                        <div className="text-[10px] text-slate-500 truncate mt-0.5">{estimate ? `在家使用约 ${estimate.days} 天` : s.note}</div>
+                                                        <div className="text-xs font-bold text-slate-600 break-words leading-snug">{s.name}</div>
+                                                        <div className="text-[10px] text-slate-500 break-words leading-relaxed mt-0.5">{estimate ? `在家使用约 ${estimate.days} 天` : s.note}</div>
                                                     </div>
-                                                    <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold shrink-0 ${meta.cls}`}>{meta.text}</span>
-                                                    <button className="rounded-xl bg-teal-50 px-2 py-1.5 font-bold text-[11px] text-teal-700 hover:bg-teal-100 active:scale-95" onClick={() => {
+                                                    <span className={`px-2 py-0.5 mt-0.5 rounded-full text-[9px] font-bold shrink-0 ${meta.cls}`}>{meta.text}</span>
+                                                    <button className="rounded-xl bg-teal-50 px-2 py-1.5 font-bold text-[11px] text-teal-700 hover:bg-teal-100 active:scale-95 shrink-0" onClick={() => {
                                                         openEventEditor('restock', s.name);
                                                         setTarget(s.id); setAudit(s.level); setCycle(dailySupply(s));
                                                     }}>核对</button>

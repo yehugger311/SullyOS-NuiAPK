@@ -248,12 +248,12 @@ export async function buildScheduleRevisionSection(char: CharacterProfile): Prom
         const now = nowHHMM(char);
         return `
 
-## 顺带任务：日程修订（可选输出）
-「${char.name}」今天的日程（现在是 ${now}，**只能调整之后的时段**）：
+## Optional side task: schedule revision
+"${char.name}"'s schedule today (now ${now}; **only slots after now may change**):
 ${fmtSlots(schedule.slots)}
-如果刚才的对话对 ta 今天**之后**的安排有实际影响（约了什么/取消了什么/心情变了想换个安排……），在上面的 JSON 里**额外**加一个 scheduleRevision 字段：
-"scheduleRevision": { "plan": "${planKey(schedule)}", "reason": "以${char.name}第一人称、贴合 ta 性格口吻的一句话原因", "changes": [ { "type": "modify", "before": { "startTime": "原时段的startTime" }, "after": { "startTime": "HH:MM", "activity": "2-6字", "description": "一句话", "emoji": "一个emoji" } } ] }
-plan 原样照抄。changes 里 type 可选 modify / add / remove：modify 给 before.startTime + 完整 after；add 只给 after；remove 只给 before.startTime。改动要克制（1~3 处），别整天重排。**对话没有实际影响就不要输出这个字段**（绝大多数闲聊都不影响日程）。${revisionHomePrompt(char)}`;
+If this turn's conversation materially affects "${char.name}"'s **upcoming** schedule (a plan made/cancelled, mood shift, etc.), add a "scheduleRevision" field to the JSON above:
+"scheduleRevision": { "plan": "${planKey(schedule)}", "reason": "one short first-person sentence in ${char.name}'s voice and personality", "changes": [ { "type": "modify", "before": { "startTime": "original startTime" }, "after": { "startTime": "HH:MM", "activity": "2-6 chars", "description": "one sentence", "emoji": "one emoji" } } ] }
+Copy plan verbatim. changes type: modify / add / remove (modify needs before.startTime + full after; add needs only after; remove needs only before.startTime). Keep changes minimal (1-3) and in Simplified Chinese. **Omit this field if the conversation had no real impact** (most chats don't).${revisionHomePrompt(char)}`;
     } catch { return ''; }
 }
 

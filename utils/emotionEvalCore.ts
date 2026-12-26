@@ -9,14 +9,12 @@
  */
 
 import { readAssistantMessage, splitInlineThinking } from './assistantThinking';
-import { isEmptyCompletionAtOutputLimit, isTruncatedCompletionAtOutputLimit, outputLimitIncompleteMessage, outputLimitMessageFixed, readFinishReason } from './outputLimit';
+import { isEmptyCompletionAtOutputLimit, isTruncatedCompletionAtOutputLimit, outputLimitIncompleteMessage, outputLimitMessage, readFinishReason } from './outputLimit';
 
-/** 评估请求写死的输出上限：部分中转不传 max_tokens 时默认很小，评估输出很长，会被截成半截 JSON。 */
-const EVAL_MAX_TOKENS = 8000;
-
+/** 个人二改：不写死评估输出上限，由服务端按自身上限出，避免带思考模型把固定额度吃光报「输出上限」。 */
 /** 仅完整正文能安排日程、评论或写入秘密。部分中转把纯情绪 JSON 放在 reasoning_content。 */
 export function readEmotionEvalReply(data: any): { raw: string | null; error: string | null } {
-  if (isEmptyCompletionAtOutputLimit(data)) return { raw: null, error: outputLimitMessageFixed(EVAL_MAX_TOKENS) };
+  if (isEmptyCompletionAtOutputLimit(data)) return { raw: null, error: outputLimitMessage() };
   if (isTruncatedCompletionAtOutputLimit(data)) return { raw: null, error: outputLimitIncompleteMessage(true) };
   const message = data?.choices?.[0]?.message;
   const raw = splitInlineThinking(readAssistantMessage(message).content).content;
@@ -154,7 +152,6 @@ export const requestEmotionEval = async (
         model: api.model,
         messages: [{ role: 'user', content: promptContent }],
         temperature: 0.85,
-        max_tokens: EVAL_MAX_TOKENS,
         stream: false,
       }),
       signal: controller.signal,

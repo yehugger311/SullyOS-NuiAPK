@@ -10,7 +10,7 @@ import { DB } from '../utils/db';
 import { ChatPrompts } from '../utils/chatPrompts';
 import { extractContent, safeFetchJson, safeResponseJson, type StreamHooks } from '../utils/safeApi';
 import { describeDialogueApiFailure, markDialogueApiVerified, type ChatApiFailure } from '../utils/dialogueApiStatus';
-import { isOutputLimitError, outputLimitChatNote, outputLimitMessageFixed } from '../utils/outputLimit';
+import { isOutputLimitError, outputLimitChatNote, outputLimitMessage } from '../utils/outputLimit';
 import { formatUnknownError } from '../utils/errorSelfCheck';
 import type { ApiCallMeta } from '../utils/apiCallLog';
 import { KeepAlive } from '../utils/keepAlive';
@@ -100,6 +100,7 @@ import {
 import { parseSARUserSurfaces, selectSARUserSurfaceTargets } from '../utils/vrWorld/sarUserSurface';
 import { shouldRequestAmbient, buildAmbientEvalSection } from '../utils/roomAmbient';
 import { buildScheduleRevisionSection, reviseScheduleForEvent, revisionModeOf, isRevisionEnabled, revisionApiOf } from '../utils/scheduleRevision';
+import { buildHomeLifeSection } from '../utils/homeLiveSync';
 import { isEmotionEvalSkipped, isPromptBuildSkipped } from '../utils/devDebug';
 import {prepareHomeSecretTask,failHomeSecretTask} from '../utils/homeSecrets';
 import {prepareFriendFeedEmotionTask, releaseFriendFeedEmotionTask, acknowledgeFriendFeedNotices,stageFriendFeedCloudTask} from '../utils/friendFeedEmotion';
@@ -336,6 +337,8 @@ export async function evaluateEmotionBackground(
         const ambientSection = shouldRequestAmbient(charData.id) ? buildAmbientEvalSection(charData) : '';
         // merged 日程修订顺风车段（模式不是 merged / 没日程 / 没未来时段时为 ''，prompt 保持原样）
         const scheduleRevisionSection = await buildScheduleRevisionSection(charData);
+        // 个人二改：栖居搭车情绪评估段（独立开关 homeLiveSync，未开/无档案时为 ''）
+        const homeLifeSection = await buildHomeLifeSection(charData);
         if (signal?.aborted) return null;
         try { if (secretOrigin) secretTask = await prepareHomeSecretTask(charData, apiMessages); }
         catch (error) {
@@ -347,7 +350,7 @@ export async function evaluateEmotionBackground(
         catch (error) { console.warn('[Friend feed] Could not prepare browsing task', error); }
         if (signal?.aborted) return null;
         const prompt = buildEmotionEvalPrompt(charData, userProfile, mainSystemPrompt, apiMessages, true, ambientSection, scheduleRevisionSection,
-            (friendFeedTask?.prompt || '') + (secretTask?.prompt || ''));
+            (friendFeedTask?.prompt || '') + (secretTask?.prompt || ''), homeLifeSection);
 
         const baseUrl = api.baseUrl.replace(/\/+$/, '');
         const headers = {
@@ -359,9 +362,8 @@ export async function evaluateEmotionBackground(
             model: api.model,
             messages: [{ role: 'user', content: prompt }],
             temperature: 0.85,
-            // 显式给足输出额度: 部分代理不传 max_tokens 时默认很小 (1k~2k), eval 的
-            // injection+innerState 很长, 会被截断成半截 JSON → buff 静默丢失.
-            max_tokens: 8000,
+            // 个人二改：不写死 max_tokens，避免带思考的模型把固定额度吃在思考上、
+            // 正文为空报「输出上限」；由服务端按自身上限出，跟门牌整理/栖居生成一致。
         };
         const evalMeta: ApiCallMeta = {
             appId: 'chat',
@@ -422,8 +424,8 @@ export async function evaluateEmotionBackground(
         console.warn('🎭 [Emotion] Evaluation failed:', e.message);
         announceChatGen(CHAT_GEN_EVENTS.emotionFailed, {
             charId: charData.id, charName: charData.name,
-            // 评估的上限写死在请求里，用户调不了：达到上限时用短版（与云端评估同一句）
-            reason: isOutputLimitError(e) ? outputLimitMessageFixed(e.maxTokens) : (e?.message || '请求失败'),
+            // 不再写死上限：达到上限时用通用文案（与云端评估同一句）
+            reason: isOutputLimitError(e) ? outputLimitMessage() : (e?.message || '请求失败'),
         });
         return null;
     } finally {
@@ -1128,7 +1130,8 @@ export const useChatAI = ({
                         charForGen, userProfile, systemPrompt, cleanedApiMessages, false,
                         shouldRequestAmbient(charForGen.id) ? buildAmbientEvalSection(charForGen) : '',
                         await buildScheduleRevisionSection(charForGen),
-                        cloudFriendFeedTask?.prompt
+                        cloudFriendFeedTask?.prompt,
+                        await buildHomeLifeSection(charForGen)
                     ),
                     homeSecretRequestId: undefined,
                     api: { baseUrl: emotionApi.baseUrl, apiKey: emotionApi.apiKey, model: emotionApi.model },
@@ -2658,11 +2661,11 @@ export const useChatAI = ({
                     content: `[瑞一杯失败] ${errMsg}\n\n大概率是你当前聊天用的「模型/中转」不支持函数调用(function calling / tools)——瑞一杯靠角色自己调工具点单, 模型不支持就会直接报 400。\n解决: 换一个支持 tools 的模型/中转 (如官方 OpenAI / Claude / 多数主流中转)。${IS_IOS_PACKAGE ? '' : '\n另外确认: APK 是全新存储, 你的聊天 API 配置(密钥/地址/模型)在 APK 里填好了吗?'}`,
                 });
             } else if (replyApiFailed) {
-                const detail = effectiveApi.apiKey ? errMsg.split(effectiveApi.apiKey).join('[已隐藏密钥]') : errMsg;
-                await DB.saveMessage({ charId: char.id, role: 'system', type: 'text', content: `[回复请求失败] ${describeDialogueApiFailure(e)}\n${detail}` });
+                // 个人二改：API 请求失败不再落系统气泡（要长按才能删、很碍事），
+                // 改成几秒自动消失的 toast；完整原因仍在 ChatApiRecovery 卡片和「API 调用记录」里。
+                addToast(`回复请求失败：${describeDialogueApiFailure(e)}`, 'error');
             } else {
-                const content = `[回复处理失败: ${errMsg}]`;
-                await DB.saveMessage({ charId: char.id, role: 'system', type: 'text', content });
+                addToast(`[回复处理失败: ${errMsg}]`, 'error');
             }
             setMessages(await readRefreshTail());
             await markChatJobConsumed(nativeChatJobId);

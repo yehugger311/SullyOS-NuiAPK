@@ -193,6 +193,7 @@ const extractBalancedObject = (raw: string): string | undefined => {
 
 export interface EmotionEvalResult {
     scheduleRevision?: unknown;
+    homeEvents?: unknown;
     friendFeedAction?: unknown;
     homeSecrets?: unknown;
     homeSecretRequestId?: string;
@@ -206,7 +207,7 @@ export interface EmotionEvalResult {
 
 const looksLikeEvalResult = (v: any): boolean =>
     !!v && typeof v === 'object' && !Array.isArray(v)
-    && ('changed' in v || 'buffs' in v || 'injection' in v || 'innerState' in v || 'homeSecrets' in v || 'friendFeedAction' in v);
+    && ('changed' in v || 'buffs' in v || 'injection' in v || 'innerState' in v || 'homeSecrets' in v || 'friendFeedAction' in v || 'homeEvents' in v);
 
 const tryParseObject = (s: string): any | null => {
     try {
@@ -334,6 +335,7 @@ export function parseEmotionEvalOutput(rawText: string): EmotionEvalResult | nul
                 return {
                     changed,
                     scheduleRevision: attempt === c4 && c4 !== c3 ? undefined : v.scheduleRevision,
+                    homeEvents: attempt === c4 && c4 !== c3 ? undefined : v.homeEvents,
                     // Never publish a comment fabricated by closing a truncated string/object.
                     friendFeedAction: attempt === c4 && c4 !== c3 ? undefined : v.friendFeedAction,
                     // Closing a truncated JSON string is acceptable for partial emotion text,
@@ -429,6 +431,16 @@ export async function applyEmotionEvalRaw(
                 await applyMergedRevision(result.scheduleRevision, charData);
             } catch (error) {
                 announceEmotionFailed(charData, error instanceof Error ? error.message : '日程修订保存失败');
+            }
+        }
+
+        // 个人二改：栖居搭车情绪评估每轮同步生活事件（独立开关，零额外 API 调用）
+        if (result.homeEvents) {
+            try {
+                const { applyMergedHomeEvents } = await import('./homeLiveSync');
+                await applyMergedHomeEvents(result.homeEvents, charData);
+            } catch (error) {
+                announceEmotionFailed(charData, error instanceof Error ? error.message : '栖居物品变动保存失败');
             }
         }
 
